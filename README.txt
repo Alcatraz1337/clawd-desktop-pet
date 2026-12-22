@@ -25,20 +25,29 @@ What he does
   - Cheers, with a sound, when a session finishes
   - Brings out a mini Clawd for every subagent
   - Naps when you are away. Click him, or pick him up and throw him.
-  - Right-click him for the menu: sounds, talking, staying put, and closing him
+  - Has moods. Pats make him playful, being thrown about too often makes him sulk (a few
+    pats fix that), being ignored bores him, and long days make him sleepy.
+  - Remembers you: how many days you have known each other, and where he likes to nap.
+    Put him down gently in the same place a few times and it becomes his spot.
+  - Right-click him for the menu: his mood, sounds, talking, staying put, and closing him
 
 What the installer changes
   - Puts Clawd in          AppData\Local\Programs\Clawd   in your user folder
   - Adds hooks to          .claude\settings.json    (your other settings are kept, and the
     original is saved beside it as settings.json.before-clawd)
   - Adds "Clawd" to the Start menu and to the apps that start when you log in
+  - Keeps his memory in    AppData\Local\Clawd     (updating keeps it, removing deletes it)
 
 Privacy
   The hooks tell Clawd the event, tool name, folder name, and session and subagent IDs.
   They never pass on your prompts, code or replies, and nothing leaves your PC.
+  His memory holds only dates, counts, feelings and favourite spots.
 
 Update
   Run the newer package's install.py. It replaces the old version.
+
+Test
+  py -m unittest discover tests
 
 Remove
   Open a terminal in this folder and run:

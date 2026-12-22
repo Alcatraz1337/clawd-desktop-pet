@@ -9,6 +9,9 @@ and how long ago you last touched the mouse or keyboard (to know when to nap).
 With the hooks from clawd_notify.py in place he also follows Claude Code: he works
 while a session works, waves when one needs you, and cheers when one finishes.
 Every subagent shows up as a mini Clawd, and the more there are, the busier he gets.
+
+He has moods, which come from how he is treated and how his day is going, and he
+remembers you between runs (see clawd_memory.py).
 """
 import array
 import ctypes as C
@@ -22,6 +25,8 @@ import time
 import traceback
 from ctypes import wintypes as W
 from datetime import datetime
+
+from clawd_memory import Memory
 
 # ---------------------------------------------------------------- Win32 setup
 
@@ -153,7 +158,7 @@ for _name, *_args in [
 CLAY, EYE, INK = 0xFFD97757, 0xFF000000, 0xFF33251F
 CREAM, LINE = 0xFFFAF9F5, 0xFFE0D9CB
 LID, LID_EDGE = 0xFF8E9AA3, 0xFF6C7881
-HEART, SNOOZE = 0xE0607E, 0x8A7F78
+HEART, SNOOZE, TUNE = 0xE0607E, 0x8A7F78, 0x7F9FB8
 
 
 class Canvas:
@@ -395,7 +400,28 @@ CREW = {1: ["Oh, a helper! Hello, you."], 2: ["Two of you. I can manage two."],
 MINI_COLORS = [0xFFE9A583, 0xFF7F9FB8, 0xFFDDB15C, 0xFF93A96E, 0xFFB98AAE, 0xFFC4633F]
 STARTED = ["On it.", "Let's have a look.", "Right, where were we?"]
 BACK = ["Oh, you're back!", "Welcome back. I dozed off."]
+RESTED = ["Mm. Much better.", "Five more min... no, I'm up."]
+WEARY = ["Just resting my eyes.", "Long day, this one."]
+CROSS = ["Right. That's enough flying.", "Put. Me. Down.", "I am not a ball."]
+SULKING = ["I'm not sulking.", "Hmph.", "I'm looking at this pixel now."]
+UNMOVED = ["Hmph.", "Not yet.", "I'm still cross."]
+FORGIVEN = ["Fine. Apology accepted.", "Oh, all right. Friends."]
+TICKLED = ["Hehe, stop, that tickles!", "Again! Again!"]
+FOND = ["You're my favourite.", "I was hoping you'd do that.", "Best part of my day."]
+BORED = ["Are you busy?", "What are we doing?", "I counted the pixels. Twice."]
+PLAYFUL = ["Catch me!", "Race you!", "Wheee!"]
+AGAIN = ["Back already!", "Me again."]
 LATE = ["It's late. Whatever it is will keep until morning.", "Still up? Me too, evidently."]
+
+# What he does with his free time, by mood. Not a number of times: relative odds.
+WEIGHTS = {
+    "content": {"walk": 42, "leap": 13, "think": 15, "type": 14, "idle": 16},
+    "playful": {"walk": 15, "leap": 25, "hop": 25, "come": 25, "idle": 10},
+    "bored": {"walk": 20, "come": 40, "think": 20, "idle": 20},
+    "sleepy": {"stretch": 30, "doze": 45, "idle": 25},
+    "grumpy": {"walk": 15, "sulk": 65, "idle": 20},
+}
+ROAMING = ("walk", "leap", "come")
 
 # The mascot, in its own chunky pixels: x from the middle, y up from the feet.
 PIXEL = 7                             # size of one of those pixels, before scaling
@@ -403,6 +429,8 @@ LEGS, EYES = (-4, -2, 1, 3), (-3, 2)
 GLYPHS = {
     "heart": (".#.#.", "#####", "#####", ".###.", "..#.."),
     "drop": (".#.", "###", "###"),
+    "puff": (".##..", "####.", "#####"),
+    "note": (".##", ".#.", ".#.", "##.", "##."),
     "z": ("####", "..#.", ".#..", "####"),
 }
 VIEW_W, VIEW_H, FOOT = 340, 290, 22   # size of the pet's window, before scaling
@@ -413,8 +441,17 @@ def approach(value, target, rate, dt):
 
 
 class Pet:
-    def __init__(self, desktop, scale=1.0, rng=random):
+    def __init__(self, desktop, scale=1.0, rng=random, memory=None):
         self.desk, self.s, self.rng = desktop, scale, rng
+        self.memory = memory or Memory(None)
+        self.energy, self.sore = self.memory.energy, self.memory.sore
+        self.joy = self.boredom = 0.0
+        self.mood = "content"
+        self.errand = None            # "cursor" or "bed", when walking somewhere on purpose
+        self.doze = self.tossed = self.placed = False
+        self.tickles = 0.0            # recent pats
+        self.zoomies = rng.uniform(900, 2400)
+        self.save_in = 60.0
         self.px = max(2, round(PIXEL * scale))
         cx, cy = desktop.cursor()
         self.area = desktop.work_area(cx, cy)
@@ -453,26 +490,143 @@ class Pet:
             self.words = self.rng.choice(options)
             self.words_left = 2.2 + len(self.words) * 0.055
 
-    def set(self, mode, seconds=0.0):
-        self.mode, self.timer = mode, seconds
+    def set(self, mode, seconds=0.0, errand=None, doze=False):
+        self.mode, self.timer, self.errand, self.doze = mode, seconds, errand, doze
 
     def choose(self):
-        r = self.rng.random()
-        if self.stay:
-            r = 0.55 + r * 0.45
-        if r < 0.42:
+        odds = {k: v for k, v in WEIGHTS[self.mood].items()
+                if not (self.stay and k in ROAMING)}
+        pick = self.rng.choices(list(odds), list(odds.values()))[0]
+        if pick == "come" and not self.approachable():
+            pick = "walk"
+        if pick == "leap" and not self.leap():
+            pick = "walk"
+        if pick == "walk":
             self.facing = self.rng.choice((-1, 1))
             self.set("walk", self.rng.uniform(2, 7))
-        elif r < 0.55:
-            if not self.leap():
-                self.set("walk", self.rng.uniform(2, 5))
-        elif r < 0.70:
+        elif pick == "come":
+            self.set("walk", 20, errand="cursor")
+            if self.mood == "playful":
+                self.say(PLAYFUL, 0.4)
+        elif pick == "doze":
+            self.go_to_bed()
+        elif pick == "think":
             self.set("think", self.rng.uniform(4, 8))
-        elif r < 0.84:
+        elif pick == "type":
             self.set("type", self.rng.uniform(10, 22))
             self.say(TYPING, 0.3)
-        else:
+        elif pick == "hop":
+            self.set("hop", self.rng.uniform(1.5, 3))
+        elif pick == "stretch":
+            self.set("stretch", 1.8)
+            self.say(WEARY, 0.3)
+        elif pick == "sulk":
+            self.set("sulk", self.rng.uniform(8, 16))
+            self.say(SULKING, 0.25)
+        elif pick == "idle":
             self.set("idle", self.rng.uniform(2, 6))
+
+    # -- moods
+
+    def feel(self, dt):
+        """Let feelings build up and wear off, and work out the mood they add up to."""
+        self.joy *= math.exp(-dt / 120)
+        self.sore *= math.exp(-dt * (1 + self.memory.bond) / 300)    # friends forgive faster
+        self.tickles = max(0.0, self.tickles - dt / 2)
+        if self.mode == "sleep":
+            self.energy = min(1.0, self.energy + dt / 600)
+        else:
+            hour = self.memory.clock().hour
+            tiring = 2.5 if hour >= 23 or hour < 5 else 1.5 if self.sessions else 1
+            self.energy = max(0.0, self.energy - tiring * dt / 14400)
+            self.boredom = 0.0 if self.sessions and self.work() else \
+                min(1.0, self.boredom + dt / 1500)
+        self.judge()
+
+    def judge(self):
+        # Each mood is easier to stay in than to get into, so he does not flicker.
+        def past(mood, value, enter, leave):
+            return value > (leave if self.mood == mood else enter)
+
+        self.mood = "grumpy" if past("grumpy", self.sore, 0.65, 0.35) else \
+            "sleepy" if past("sleepy", 1 - self.energy, 0.75, 0.4) else \
+            "playful" if past("playful", self.joy, 0.5, 0.2) else \
+            "bored" if past("bored", self.boredom, 0.7, 0.35) else "content"
+
+    def pat(self):
+        """A click or a good rub. It takes a few to win him round when he is cross."""
+        m, cross = self.memory, self.mood == "grumpy"
+        m.pats += 1
+        m.warm(0.01)
+        self.boredom = 0.0
+        self.sore = max(0.0, self.sore - 0.3)
+        self.joy = min(1.0, self.joy + (0.1 if cross else 0.3))
+        self.tickles += 1
+        self.judge()
+        if self.mood == "grumpy":
+            self.squash_v = -2
+            if self.grounded() and self.mode != "watch":
+                self.set("sulk", 4)
+            self.say(UNMOVED, 0.7)
+        elif cross:
+            self.cheer(FORGIVEN, 1)
+        elif self.tickles > 4:
+            self.cheer(TICKLED)
+        else:
+            self.cheer(PETTED + FOND if m.bond > 0.6 else PETTED)
+
+    def approachable(self):
+        """Is the cursor on his screen, so that he can walk over to it?"""
+        (x, y), a = self.desk.cursor(), self.area
+        return a[0] <= x <= a[2] and a[1] <= y <= a[3]
+
+    def spot(self):
+        """Where he is along the floor, from 0 to 1."""
+        return (self.x - self.area[0]) / max(1, self.area[2] - self.area[0])
+
+    def go_to_bed(self):
+        """Doze off, at his favourite spot if he can walk there."""
+        if self.memory.favourite() is None or self.support or self.stay:
+            self.set("sleep", doze=True)
+        else:
+            self.set("walk", 90, errand="bed")
+
+    def destination(self):
+        if self.errand == "cursor":
+            x = self.desk.cursor()[0]
+            return x + (60 if self.x > x else -60) * self.s      # beside it, not under it
+        return self.area[0] + self.memory.favourite() * (self.area[2] - self.area[0])
+
+    def arrived(self):
+        if self.errand == "bed":
+            return self.set("sleep", doze=True)
+        if self.mood == "bored":
+            self.say(BORED, 0.8)
+        self.boredom = min(self.boredom, 0.3)      # he tried; leave you be for a while
+        self.set("hop", 1.8)
+
+    def remember(self):
+        self.memory.energy, self.memory.sore = self.energy, self.sore
+        self.memory.save()
+
+    def greet(self):
+        m, kind = self.memory, self.memory.arrive()
+        weeks = {7: "a whole week", 30: "a month", 100: "a hundred days", 365: "a year"}
+        if kind == "first":
+            self.say(HELLO)
+        elif kind == "again":
+            self.say(AGAIN)
+        elif kind == "missed":
+            self.say([f"You were gone {m.away} days. I counted.", "There you are! I missed you."])
+        elif (m.last_day - m.met).days in weeks:
+            self.say([f"We've known each other {weeks[(m.last_day - m.met).days]}!"])
+        elif m.yesterday() >= 5:
+            self.say([f"Claude finished {m.yesterday()} things yesterday. I helped.",
+                      f"Day {m.days} of us. Morning!" if m.clock().hour < 12
+                      else f"Day {m.days} of us."])
+        else:
+            self.say([f"Day {m.days} of us.", "Oh good, it's you."])
+        self.remember()
 
     def clear_at(self, index, x, top):
         """Is the top edge of window `index` uncovered at x?"""
@@ -528,6 +682,9 @@ class Pet:
             return
         dragged, self.grab = self.grab[4], None
         if dragged:
+            self.tossed = math.hypot(self.vx, self.vy) > 700 * self.s
+            self.placed = not self.tossed      # put down with care: a place worth liking
+            self.boredom = 0.0
             self.area = self.desk.work_area(self.x, self.y - 30 * self.s)
             cap = 1900 * self.s
             self.vx = min(max(self.vx, -cap), cap)
@@ -539,7 +696,7 @@ class Pet:
             for s in self.sessions.values():
                 if s[0] == "waiting":     # a click means "yes, I saw"
                     s[0] = "seen"
-            self.cheer()
+            self.pat()
 
     def cheer(self, words=PETTED, chance=0.5):
         self.happy = 2.2
@@ -555,7 +712,7 @@ class Pet:
             if self.mode == "sleep":
                 self.happy = 1.5      # smiles, but keeps sleeping
             else:
-                self.cheer()
+                self.pat()
 
     # -- following Claude Code
 
@@ -595,6 +752,9 @@ class Pet:
         if event == "PreToolUse" and note.get("tool") in ("AskUserQuestion", "ExitPlanMode"):
             new = "waiting"
         self.sessions[sid] = [new, folder, self.t]
+        if event == "Stop" and not note.get("more"):
+            self.memory.finish()
+            self.joy = min(1.0, self.joy + 0.2)
         if not self.follow or self.nap:
             return
         asks = new == "waiting" and state != "waiting"
@@ -685,6 +845,7 @@ class Pet:
         self.words_left -= dt
         self.happy -= dt
         self.rubbed = max(0.0, self.rubbed - 90 * dt)
+        self.feel(dt)
         self.scan -= dt
         if self.scan <= 0:
             self.scan = 0.2
@@ -694,6 +855,12 @@ class Pet:
                 self.area = self.desk.work_area(self.x, self.y - 10)
         cursor = self.desk.cursor()
         idle = self.desk.idle_seconds()
+        self.save_in -= dt
+        if self.save_in <= 0:
+            self.save_in = 60.0
+            if self.greeted and idle < 60 and self.memory.new_day():
+                self.greet()          # he was up all night, or you left him running
+            self.remember()
 
         if self.grab:
             self.drag(cursor, dt)
@@ -742,9 +909,23 @@ class Pet:
         self.y, self.support = y, support
         self.vx = self.vy = 0.0
         self.set("idle", self.rng.uniform(1, 2.5))
+        tossed, self.tossed = self.tossed, False
+        if tossed:                    # the first one is fun
+            self.memory.throws += 1
+            self.joy = min(1.0, self.joy + 0.3)
+            self.sore = min(1.0, self.sore + 0.32)
+            before = self.mood
+            self.judge()
+            if self.mood == "grumpy":
+                self.joy = 0.0
+                self.memory.warm(-0.02)
+                return self.say(CROSS, 1 if before != "grumpy" else 0.6)
+        elif self.greeted and not support and self.placed:
+            self.memory.like_spot(self.spot())
+        self.placed = False
         if not self.greeted:
             self.greeted = True
-            self.say(HELLO)
+            self.greet()
         elif hard:
             self.say(THUMP, 0.5)
         elif support:
@@ -771,17 +952,18 @@ class Pet:
     def live(self, dt, idle):
         work = self.work()
         if self.mode == "sleep":
-            if work or (not self.nap and idle < 1.5):
+            dozing = self.doze
+            if work or (not self.nap and idle < 1.5 and not (dozing and self.mood == "sleepy")):
                 self.set("idle", 0 if work else 3)
                 self.squash_v = -4
-                self.say(BACK, 0 if work else 0.7)
+                self.say(RESTED if dozing else BACK, 0 if work else 0.7)
             return
         if work and (self.happy <= 0 or work in ("waiting", "agents")):
             room = 135 * self.s
             if work == "agents" and not (self.support or self.stay) and \
                     not self.area[0] + room <= self.x <= self.area[2] - room:
                 self.facing = self.side       # step away from the edge to fit everyone in
-                self.mode = "walk"
+                self.mode, self.errand = "walk", None
                 return self.walk(dt)
             pose = {"waiting": "alert", "agents": "watch", "tool": "type", "busy": "think"}[work]
             settled = self.mode in ("type", "think") and self.timer > 0
@@ -794,6 +976,11 @@ class Pet:
             self.words_left = 0
             return self.set("sleep")
 
+        self.zoomies -= dt
+        if self.zoomies <= 0:             # a burst of energy, for no reason at all
+            self.zoomies = self.rng.uniform(900, 2400)
+            if self.energy > 0.5:
+                self.joy = 1.0
         self.chat -= dt
         if self.chat <= 0:
             self.chat = self.rng.uniform(150, 420)
@@ -802,6 +989,8 @@ class Pet:
 
         if self.mode == "walk":
             self.walk(dt)
+            if self.mode == "sleep":            # reached his bed
+                return
         if self.timer <= 0 and self.grounded():
             if self.mode in ("idle", "walk") and self.rng.random() < 0.3:
                 self.set("idle", self.rng.uniform(1, 3))
@@ -809,10 +998,18 @@ class Pet:
                 self.choose()
 
     def walk(self, dt):
-        self.x += self.facing * 46 * self.s * dt
-        self.step += dt * 9
         r = self.support[1] if self.support else self.area
         m = (30 if self.support else 46) * self.s
+        pace = {"playful": 2.0, "sleepy": 0.7}.get(self.mood, 1)
+        if self.errand:
+            goal = max(min(self.destination(), r[2] - m), r[0] + m)
+            if abs(goal - self.x) <= 6 * self.s:
+                return self.arrived()
+            self.facing = 1 if goal > self.x else -1
+        self.x += self.facing * 46 * pace * self.s * dt
+        self.step += dt * 9 * pace
+        if self.errand:
+            return
         past = self.x < r[0] + m if self.facing < 0 else self.x > r[2] - m
         if past:
             if self.support and self.rng.random() < 0.35:
@@ -833,7 +1030,8 @@ class Pet:
                 "air": min(max(self.vx / self.s / 40, -20), 20),
                 "walk": 3 * self.facing}.get(self.mode, 0)
         self.rot = approach(self.rot, lean, 10, dt)
-        low = {"sleep": 2, "type": 1}.get(self.mode, 0)
+        low = {"sleep": 2, "type": 1, "sulk": 1, "stretch": -0.6}.get(
+            self.mode, 0.5 if self.mood == "sleepy" and self.mode == "idle" else 0)
         self.droop = approach(self.droop, low, 6, dt)
         for i in (0, 1):
             up = 0.0
@@ -841,6 +1039,10 @@ class Pet:
                 up = 2 + 0.5 * math.sin(self.t * 14 + i * math.pi)
             elif self.happy > 0 and self.mode != "sleep":
                 up = 1.5 + math.sin(self.t * 13)
+            elif self.mode == "stretch":
+                up = 2.6
+            elif self.mode == "hop":
+                up = 1.4 + math.sin(self.t * 12 + i * math.pi)
             elif self.mode == "alert":
                 up = (2 + math.sin(self.t * 11)) if i == 1 else 0
             elif level == 2:                # a hand up for whichever one he is watching
@@ -873,6 +1075,8 @@ class Pet:
             lx, ly = math.sin(self.t * 1.6) * 0.6, 0.5
         elif self.mode == "think":
             lx, ly = 0.55 * self.facing, -0.9
+        elif self.mood == "grumpy" and self.mode in ("idle", "sulk"):
+            lx, ly = -math.copysign(1, ex), 0.6       # anywhere but at you
         if level:
             lx, ly = {1: (self.side, 0.6), 2: (math.copysign(1, math.sin(self.t * 1.6)), 0.3),
                       3: (self.side, 0), 4: (math.cos(self.t * 6.4), -1),
@@ -890,6 +1094,12 @@ class Pet:
             if self.mode == "sleep":
                 self.bits.append([18, -50, 0.0, "z"])
                 self.bit_timer = 1.5
+            elif self.mode == "sulk":
+                self.bits.append([self.rng.choice((-26, 26)), -60, 0.0, "puff"])
+                self.bit_timer = 2.4
+            elif self.mode == "hop":
+                self.bits.append([self.rng.uniform(-30, 30), -62, 0.0, "note"])
+                self.bit_timer = 0.6
             elif self.happy > 0.5:
                 self.bits.append([self.rng.uniform(-28, 28), -62, 0.0, "heart"])
                 self.bit_timer = 0.3
@@ -918,6 +1128,8 @@ class Pet:
         ox, oy = c.w // 2, c.h - round(FOOT * self.s)
         if self.mode == "alert" and self.t % 2 < 1:       # two little hops, then a rest
             oy -= round(abs(math.sin(self.t % 2 * math.tau)) * self.px)
+        elif self.mode == "hop":
+            oy -= round(abs(math.sin(self.t * 6)) * 2 * self.px)
         loose = self.mode in ("air", "drag")
         c.clear()
         for m in self.minis:
@@ -1014,7 +1226,7 @@ class Pet:
         dx, dy = round(self.look[0]) / 2, round(self.look[1]) / 2
         for side, x in enumerate(EYES):
             x, y = x + dx, top + 1 + dy
-            if self.mode == "sleep" or (self.blink < 0 and self.happy <= 0):
+            if self.mode in ("sleep", "stretch") or (self.blink < 0 and self.happy <= 0):
                 self.box(c, x, y + 0.6, 1, 0.3, EYE)
             elif self.happy > 0:              # > <
                 way, u = (1 if side == 0 else -1), self.px
@@ -1022,6 +1234,13 @@ class Pet:
                 pts = [(-.65, -.75), (.65, -.2), (.65, .2), (-.65, .75), (-.65, .3), (.05, 0),
                        (-.65, -.3)]
                 c.poly([(mid + px * way * u, (top + 1.9 + py) * u) for px, py in pts], EYE)
+            elif self.mood == "grumpy":       # brows down towards the middle
+                u, high, low = self.px, y + 0.05, y + 0.6
+                left, right = (high, low) if side == 0 else (low, high)
+                c.poly([(x * u, left * u), ((x + 1) * u, right * u),
+                        ((x + 1) * u, (y + 1) * u), (x * u, (y + 1) * u)], EYE)
+            elif self.mood == "sleepy":
+                self.box(c, x, y + 0.45, 1, 0.55, EYE)
             else:
                 self.box(c, x, y, 1, 1, EYE)
 
@@ -1039,7 +1258,7 @@ class Pet:
                 x += age * 9
             size = max(1, round((2.5 if kind == "z" else 2) * self.s))
             self.glyph(c, kind, x * self.s, y * self.s, size,
-                       fade << 24 | (SNOOZE if kind == "z" else HEART))
+                       fade << 24 | {"heart": HEART, "note": TUNE}.get(kind, SNOOZE))
 
     def draw_bubble(self, c):
         w, h = c.measure(self.words, 13, 215)
@@ -1062,7 +1281,7 @@ class App:
     def __init__(self):
         self.desk = Desktop()
         scale = user32.GetDpiForSystem() / 96
-        self.pet = Pet(self.desk, scale)
+        self.pet = Pet(self.desk, scale, memory=Memory())
         self.canvas = Canvas(round(VIEW_W * scale / 2) * 2, round(VIEW_H * scale))
         self.proc = WNDPROC(self.handle)
         inst = kernel32.GetModuleHandleW(None)
@@ -1108,6 +1327,8 @@ class App:
 
     def menu(self):
         p, m = self.pet, user32.CreatePopupMenu()
+        user32.AppendMenuW(m, 1, None, f"Feeling {p.mood}, day {p.memory.days} together")
+        user32.AppendMenuW(m, 0x800, None, None)
         user32.AppendMenuW(m, 0, P(1), "Wake up" if p.mode == "sleep" else "Take a nap")
         user32.AppendMenuW(m, 8 if p.stay else 0, P(2), "Stay put")
         user32.AppendMenuW(m, 8 if p.quiet else 0, P(3), "No talking")
@@ -1177,7 +1398,11 @@ class App:
                 return 1
             if msg == 0x21:                        # never activate on click
                 return 3
+            if msg == 0x16 and wp:                 # Windows is shutting down
+                self.pet.remember()
+                return 0
             if msg == 2:                           # destroyed
+                self.pet.remember()
                 user32.PostQuitMessage(0)
                 return 0
         except Exception:

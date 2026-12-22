@@ -25,6 +25,7 @@ RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 SHORTCUT = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows",
                         "Start Menu", "Programs", "Clawd.lnk")
 CLAUDE = os.path.join(os.path.expanduser("~"), ".claude")
+MEMORY = os.path.join(os.environ["LOCALAPPDATA"], "Clawd")      # what he remembers
 # Where the script version of Clawd used to live.
 OLD = [os.path.join(CLAUDE, "clawd", "claude_pet.pyw"),
        os.path.join(CLAUDE, "clawd", "claude_pet_error.log"),
@@ -153,6 +154,11 @@ def remove():
     start_at_login(False)
     delete_app()
     delete_old()
+    for name in ("memory.json", "memory.json.tmp"):
+        if os.path.exists(os.path.join(MEMORY, name)):
+            os.remove(os.path.join(MEMORY, name))
+    if os.path.isdir(MEMORY) and not os.listdir(MEMORY):
+        os.rmdir(MEMORY)
     if os.path.exists(SHORTCUT):
         os.remove(SHORTCUT)
     print("Clawd has been removed. Bye for now!")
