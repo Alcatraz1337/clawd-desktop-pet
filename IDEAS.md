@@ -1,6 +1,6 @@
 # Ideas for making Clawd livelier
 
-1. **Mood and memory** (in progress on `mood-and-memory`). Sleepy, bored, playful or
+1. **Mood and memory** (done). Sleepy, bored, playful or
    grumpy depending on how the day goes. Throw him too often and he sulks; pet him and he
    warms up. He remembers his favourite spot and how long you have known each other.
 2. **More life of his own.** Tripping, peeking over window edges, fishing off a title bar,
