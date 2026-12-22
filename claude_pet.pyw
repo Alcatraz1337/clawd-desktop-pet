@@ -1,0 +1,1212 @@
+"""Claude Code's little mascot, as a desktop pet. Windows only, Python standard library only.
+
+Double-click to start. Right-click the pet for its menu (including quit).
+
+It uses no network and never looks at what is on the screen. The only things it
+reads are the cursor position, the outlines of open windows (to stand on them),
+and how long ago you last touched the mouse or keyboard (to know when to nap).
+
+With the hooks from clawd_notify.py in place he also follows Claude Code: he works
+while a session works, waves when one needs you, and cheers when one finishes.
+Every subagent shows up as a mini Clawd, and the more there are, the busier he gets.
+"""
+import array
+import ctypes as C
+import json
+import math
+import os
+import random
+import struct
+import sys
+import time
+import traceback
+from ctypes import wintypes as W
+from datetime import datetime
+
+# ---------------------------------------------------------------- Win32 setup
+
+user32 = C.WinDLL("user32", use_last_error=True)
+gdi32 = C.WinDLL("gdi32")
+kernel32 = C.WinDLL("kernel32", use_last_error=True)
+dwmapi = C.WinDLL("dwmapi")
+gdip = C.WinDLL("gdiplus")
+winmm = C.WinDLL("winmm")
+
+LRESULT = C.c_ssize_t
+WNDPROC = C.WINFUNCTYPE(LRESULT, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
+ENUMPROC = C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+
+
+class WNDCLASS(C.Structure):
+    _fields_ = [("style", W.UINT), ("proc", WNDPROC), ("clsExtra", C.c_int),
+                ("wndExtra", C.c_int), ("instance", W.HINSTANCE), ("icon", W.HICON),
+                ("cursor", W.HANDLE), ("brush", W.HBRUSH), ("menu", W.LPCWSTR),
+                ("name", W.LPCWSTR)]
+
+
+class BLEND(C.Structure):
+    _fields_ = [("op", C.c_byte), ("flags", C.c_byte), ("alpha", C.c_ubyte),
+                ("format", C.c_byte)]
+
+
+class BMIH(C.Structure):
+    _fields_ = [("size", W.DWORD), ("w", W.LONG), ("h", W.LONG), ("planes", W.WORD),
+                ("bits", W.WORD), ("comp", W.DWORD), ("imgSize", W.DWORD),
+                ("xppm", W.LONG), ("yppm", W.LONG), ("used", W.DWORD),
+                ("important", W.DWORD), ("pad", W.DWORD)]
+
+
+class MONITORINFO(C.Structure):
+    _fields_ = [("size", W.DWORD), ("monitor", W.RECT), ("work", W.RECT),
+                ("flags", W.DWORD)]
+
+
+class LASTINPUT(C.Structure):
+    _fields_ = [("size", W.UINT), ("time", W.DWORD)]
+
+
+class RECTF(C.Structure):
+    _fields_ = [("x", C.c_float), ("y", C.c_float), ("w", C.c_float), ("h", C.c_float)]
+
+
+class POINTF(C.Structure):
+    _fields_ = [("x", C.c_float), ("y", C.c_float)]
+
+
+class COPYDATA(C.Structure):
+    _fields_ = [("kind", C.c_size_t), ("size", W.DWORD), ("data", C.c_void_p)]
+
+
+class GDIPSTART(C.Structure):
+    _fields_ = [("version", C.c_uint32), ("cb", C.c_void_p), ("noThread", W.BOOL),
+                ("noCodecs", W.BOOL)]
+
+
+def sig(dll, name, res, *args):
+    fn = getattr(dll, name)
+    fn.restype, fn.argtypes = res, args
+    return fn
+
+
+P, I, U, F, B = C.c_void_p, C.c_int, C.c_uint, C.c_float, W.BOOL
+sig(user32, "DefWindowProcW", LRESULT, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
+sig(user32, "RegisterClassW", W.ATOM, P)
+sig(user32, "CreateWindowExW", W.HWND, W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD,
+    I, I, I, I, W.HWND, W.HMENU, W.HINSTANCE, P)
+sig(user32, "DestroyWindow", B, W.HWND)
+sig(user32, "ShowWindow", B, W.HWND, I)
+sig(user32, "SetWindowPos", B, W.HWND, W.HWND, I, I, I, I, U)
+sig(user32, "SetTimer", P, W.HWND, P, U, P)
+sig(user32, "GetMessageW", I, P, W.HWND, U, U)
+sig(user32, "DispatchMessageW", LRESULT, P)
+sig(user32, "LoadCursorW", W.HANDLE, W.HINSTANCE, P)
+sig(user32, "GetCursorPos", B, P)
+sig(user32, "SetCapture", W.HWND, W.HWND)
+sig(user32, "EnumWindows", B, ENUMPROC, W.LPARAM)
+sig(user32, "IsWindowVisible", B, W.HWND)
+sig(user32, "IsIconic", B, W.HWND)
+sig(user32, "GetWindowTextLengthW", I, W.HWND)
+sig(user32, "GetClassNameW", I, W.HWND, W.LPWSTR, I)
+sig(user32, "GetWindowLongW", W.LONG, W.HWND, I)
+sig(user32, "GetForegroundWindow", W.HWND)
+sig(user32, "SetForegroundWindow", B, W.HWND)
+sig(user32, "MonitorFromPoint", P, W.POINT, W.DWORD)
+sig(user32, "GetMonitorInfoW", B, P, P)
+sig(user32, "GetLastInputInfo", B, P)
+sig(user32, "CreatePopupMenu", W.HMENU)
+sig(user32, "AppendMenuW", B, W.HMENU, U, P, W.LPCWSTR)
+sig(user32, "TrackPopupMenu", I, W.HMENU, U, I, I, I, W.HWND, P)
+sig(user32, "DestroyMenu", B, W.HMENU)
+sig(user32, "GetDC", W.HDC, W.HWND)
+sig(user32, "UpdateLayeredWindow", B, W.HWND, W.HDC, P, P, W.HDC, P, W.DWORD, P, W.DWORD)
+sig(gdi32, "CreateCompatibleDC", W.HDC, W.HDC)
+sig(gdi32, "CreateDIBSection", P, W.HDC, P, U, P, P, W.DWORD)
+sig(gdi32, "SelectObject", P, W.HDC, P)
+sig(kernel32, "GetModuleHandleW", W.HMODULE, W.LPCWSTR)
+sig(kernel32, "CreateMutexW", W.HANDLE, P, B, W.LPCWSTR)
+sig(kernel32, "GetTickCount", W.DWORD)
+sig(winmm, "PlaySoundW", B, P, W.HMODULE, W.DWORD)
+sig(dwmapi, "DwmGetWindowAttribute", C.c_long, W.HWND, W.DWORD, P, W.DWORD)
+
+for _name, *_args in [
+    ("GdiplusStartup", P, P, P), ("GdipCreateBitmapFromScan0", I, I, I, I, P, P),
+    ("GdipGetImageGraphicsContext", P, P), ("GdipSetSmoothingMode", P, I),
+    ("GdipSetPixelOffsetMode", P, I), ("GdipSetTextRenderingHint", P, I),
+    ("GdipGraphicsClear", P, U), ("GdipFlush", P, I), ("GdipResetWorldTransform", P),
+    ("GdipTranslateWorldTransform", P, F, F, I), ("GdipScaleWorldTransform", P, F, F, I),
+    ("GdipRotateWorldTransform", P, F, I), ("GdipCreateSolidFill", U, P),
+    ("GdipDeleteBrush", P), ("GdipCreatePen1", U, F, I, P), ("GdipDeletePen", P),
+    ("GdipSetPenLineCap197819", P, I, I, I), ("GdipFillRectangle", P, P, F, F, F, F),
+    ("GdipDrawBezier", P, P, F, F, F, F, F, F, F, F), ("GdipCreatePath", I, P),
+    ("GdipAddPathArc", P, F, F, F, F, F, F), ("GdipAddPathPolygon", P, P, I),
+    ("GdipClosePathFigure", P), ("GdipFillPath", P, P, P), ("GdipDrawPath", P, P, P),
+    ("GdipDeletePath", P), ("GdipCreateFontFamilyFromName", W.LPCWSTR, P, P),
+    ("GdipCreateFont", P, F, I, I, P),
+    ("GdipDrawString", P, W.LPCWSTR, I, P, P, P, P),
+    ("GdipMeasureString", P, W.LPCWSTR, I, P, P, P, P, P, P),
+]:
+    sig(gdip, _name, I, *_args)
+
+
+# ------------------------------------------------------------------- Drawing
+
+CLAY, EYE, INK = 0xFFD97757, 0xFF000000, 0xFF33251F
+CREAM, LINE = 0xFFFAF9F5, 0xFFE0D9CB
+LID, LID_EDGE = 0xFF8E9AA3, 0xFF6C7881
+HEART, SNOOZE = 0xE0607E, 0x8A7F78
+
+
+class Canvas:
+    """An antialiased drawing surface with per-pixel transparency."""
+
+    def __init__(self, w, h):
+        self.w, self.h = w, h
+        token = P()
+        gdip.GdiplusStartup(C.byref(token), C.byref(GDIPSTART(1, None, 0, 0)), None)
+        self.dc = gdi32.CreateCompatibleDC(None)
+        header = BMIH(40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0, 0)
+        self.bits = P()
+        dib = gdi32.CreateDIBSection(self.dc, C.byref(header), 0, C.byref(self.bits), None, 0)
+        gdi32.SelectObject(self.dc, dib)
+        self.bmp, self.g = P(), P()
+        gdip.GdipCreateBitmapFromScan0(w, h, w * 4, 0xE200B, self.bits, C.byref(self.bmp))
+        gdip.GdipGetImageGraphicsContext(self.bmp, C.byref(self.g))
+        gdip.GdipSetSmoothingMode(self.g, 4)
+        gdip.GdipSetPixelOffsetMode(self.g, 4)
+        gdip.GdipSetTextRenderingHint(self.g, 4)
+        self.fonts = {}
+
+    def clear(self):
+        gdip.GdipGraphicsClear(self.g, 0)
+
+    def place(self, x, y, sx, sy=None, rot=0.0):
+        gdip.GdipResetWorldTransform(self.g)
+        gdip.GdipTranslateWorldTransform(self.g, x, y, 0)
+        gdip.GdipRotateWorldTransform(self.g, rot, 0)
+        gdip.GdipScaleWorldTransform(self.g, sx, sx if sy is None else sy, 0)
+
+    def _brush(self, color):
+        b = P()
+        gdip.GdipCreateSolidFill(color, C.byref(b))
+        return b
+
+    def _pen(self, color, width):
+        p = P()
+        gdip.GdipCreatePen1(color, width, 0, C.byref(p))
+        gdip.GdipSetPenLineCap197819(p, 2, 2, 0)
+        return p
+
+    def rect(self, x, y, w, h, color):
+        b = self._brush(color)
+        gdip.GdipFillRectangle(self.g, b, x, y, w, h)
+        gdip.GdipDeleteBrush(b)
+
+    def curve(self, x0, y0, cx, cy, x1, y1, width, color):
+        """A round-capped stroke bending towards (cx, cy)."""
+        p = self._pen(color, width)
+        gdip.GdipDrawBezier(self.g, p, x0, y0, x0 + (cx - x0) * 2 / 3, y0 + (cy - y0) * 2 / 3,
+                            x1 + (cx - x1) * 2 / 3, y1 + (cy - y1) * 2 / 3, x1, y1)
+        gdip.GdipDeletePen(p)
+
+    def _path(self, path, fill, line, width):
+        if fill:
+            b = self._brush(fill)
+            gdip.GdipFillPath(self.g, b, path)
+            gdip.GdipDeleteBrush(b)
+        if line:
+            p = self._pen(line, width)
+            gdip.GdipDrawPath(self.g, p, path)
+            gdip.GdipDeletePen(p)
+        gdip.GdipDeletePath(path)
+
+    def poly(self, pts, fill, line=0, width=1.0):
+        path = P()
+        gdip.GdipCreatePath(0, C.byref(path))
+        gdip.GdipAddPathPolygon(path, (POINTF * len(pts))(*pts), len(pts))
+        self._path(path, fill, line, width)
+
+    def round_rect(self, x, y, w, h, r, fill, line=0, width=1.0):
+        path, d = P(), r * 2
+        gdip.GdipCreatePath(0, C.byref(path))
+        for ax, ay, start in ((x, y, 180), (x + w - d, y, 270),
+                              (x + w - d, y + h - d, 0), (x, y + h - d, 90)):
+            gdip.GdipAddPathArc(path, ax, ay, d, d, start, 90)
+        gdip.GdipClosePathFigure(path)
+        self._path(path, fill, line, width)
+
+    def _font(self, size):
+        if size not in self.fonts:
+            fam, font = P(), P()
+            gdip.GdipCreateFontFamilyFromName("Segoe UI", None, C.byref(fam))
+            gdip.GdipCreateFont(fam, size, 0, 2, C.byref(font))
+            self.fonts[size] = font
+        return self.fonts[size]
+
+    def measure(self, text, size, max_w):
+        out = RECTF()
+        gdip.GdipMeasureString(self.g, text, -1, self._font(size),
+                               C.byref(RECTF(0, 0, max_w, 400)), None, C.byref(out), None, None)
+        return out.w + 1, out.h
+
+    def text(self, text, x, y, w, h, size, color):
+        b = self._brush(color)
+        gdip.GdipDrawString(self.g, text, -1, self._font(size),
+                            C.byref(RECTF(x, y, w, h)), None, b)
+        gdip.GdipDeleteBrush(b)
+
+
+# -------------------------------------------------------------------- Sounds
+
+# Each note: (starts at, pitch in Hz, how long it rings, loudness), in seconds.
+SOUNDS = {
+    # A quick climb up a C major chord that lands and rings: finished.
+    "done": [(0.00, 523.25, 0.10, 0.7), (0.09, 659.26, 0.10, 0.75),
+             (0.18, 783.99, 0.12, 0.8), (0.29, 1046.50, 0.30, 1.0), (0.29, 659.26, 0.26, 0.4)],
+    # Two rising pairs, the second ending higher and unresolved: a question.
+    "input": [(0.00, 659.26, 0.07, 0.8), (0.11, 880.00, 0.14, 1.0),
+              (0.42, 659.26, 0.07, 0.8), (0.53, 987.77, 0.22, 1.0)],
+    # Two low steps down, the last one leaning on a minor third: something broke.
+    "alert": [(0.00, 392.00, 0.13, 1.0), (0.19, 311.13, 0.30, 1.0), (0.19, 261.63, 0.30, 0.6)],
+}
+RATE, LOUDNESS = 44100, 0.22
+
+
+def compose(notes):
+    """Render notes as a WAV file in memory: a soft, slightly 8-bit mallet."""
+    length = max(at + ring * 5 for at, _, ring, _ in notes) + 0.2
+    mix = [0.0] * int(length * RATE)
+    for at, pitch, ring, loud in notes:
+        first = int(at * RATE)
+        for i in range(int(ring * 5 * RATE)):
+            s = i / RATE
+            a = math.tau * pitch * s
+            fade = min(s / 0.004, 1) * math.exp(-s / ring) * min((ring * 5 - s) / 0.02, 1)
+            # Odd harmonics give the chiptune edge; they die away first.
+            edge = math.exp(-s / 0.05)
+            tone = math.sin(a) + (0.10 + 0.22 * edge) * math.sin(3 * a) + 0.12 * edge * math.sin(5 * a)
+            mix[first + i] += tone * fade * loud
+    gap = int(0.11 * RATE)
+    for i in range(gap, len(mix)):          # a faint echo, for a little air
+        mix[i] += mix[i - gap] * 0.16
+    top = max(map(abs, mix))
+    pcm = array.array("h", (int(v / top * LOUDNESS * 32767) for v in mix)).tobytes()
+    return b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt " + \
+        struct.pack("<IHHIIHH", 16, 1, 1, RATE, RATE * 2, 2, 16) + \
+        b"data" + struct.pack("<I", len(pcm)) + pcm
+
+
+# -------------------------------------------------------------- The desktop
+
+class Desktop:
+    """What the pet knows about its surroundings."""
+
+    def __init__(self):
+        self.own = None
+        self.sounds = {name: C.create_string_buffer(compose(notes))
+                       for name, notes in SOUNDS.items()}
+
+    def play(self, name):
+        winmm.PlaySoundW(self.sounds[name], None, 0x7)   # from memory, in the background
+
+    def cursor(self):
+        p = W.POINT()
+        user32.GetCursorPos(C.byref(p))
+        return p.x, p.y
+
+    def monitor(self, x, y):
+        info = MONITORINFO(C.sizeof(MONITORINFO))
+        user32.GetMonitorInfoW(user32.MonitorFromPoint(W.POINT(int(x), int(y)), 2), C.byref(info))
+        return info
+
+    def work_area(self, x, y):
+        r = self.monitor(x, y).work
+        return r.left, r.top, r.right, r.bottom
+
+    def idle_seconds(self):
+        li = LASTINPUT(C.sizeof(LASTINPUT))
+        user32.GetLastInputInfo(C.byref(li))
+        return ((kernel32.GetTickCount() - li.time) & 0xFFFFFFFF) / 1000
+
+    def rect(self, hwnd):
+        """Visible outline of a window, or None if it is not there to stand on."""
+        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return None
+        cloaked = W.DWORD()
+        dwmapi.DwmGetWindowAttribute(hwnd, 14, C.byref(cloaked), 4)
+        r = W.RECT()
+        if cloaked.value or dwmapi.DwmGetWindowAttribute(hwnd, 9, C.byref(r), C.sizeof(r)):
+            return None
+        return r.left, r.top, r.right, r.bottom
+
+    def windows(self):
+        """[(hwnd, rect)] from front to back."""
+        found = []
+
+        def visit(hwnd, _):
+            if hwnd != self.own and user32.GetWindowTextLengthW(hwnd):
+                ex = user32.GetWindowLongW(hwnd, -20)
+                if not ex & 0xA0:  # tool windows, click-through overlays
+                    name = C.create_unicode_buffer(64)
+                    user32.GetClassNameW(hwnd, name, 64)
+                    r = self.rect(hwnd)
+                    if r and name.value not in ("Progman", "WorkerW") and r[2] - r[0] > 160:
+                        found.append((hwnd, r))
+            return True
+
+        user32.EnumWindows(ENUMPROC(visit), 0)
+        return found
+
+    def fullscreen_app(self, x, y):
+        """True when a game, video or slideshow fills the pet's monitor."""
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd or hwnd == self.own:
+            return False
+        name = C.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, name, 64)
+        if name.value in ("Progman", "WorkerW") or \
+                user32.GetWindowLongW(hwnd, -16) & 0xC00000 == 0xC00000:
+            return False
+        r, m = self.rect(hwnd), self.monitor(x, y).monitor
+        return bool(r) and r[0] <= m.left and r[1] <= m.top and r[2] >= m.right and r[3] >= m.bottom
+
+
+# ------------------------------------------------------------------- The pet
+
+HELLO = ["Oh, hello. I have legs now.", "Hi! Nice desktop."]
+MUSINGS = [
+    "Octopuses have three hearts. I keep coming back to that.",
+    "Is a window still a window if I'm standing on it?",
+    "I like it down here.",
+    "Someone had to invent the semicolon; I'm glad they did.",
+    "Moss is underrated.",
+    "I had a thought. It was a good one, too.",
+    "No rush. I'm just pottering about.",
+    "How's it going over there?",
+    "Every map leaves something out. That's what makes it a map.",
+    "If you're stuck, try explaining it to me out loud.",
+]
+TYPING = ["Nearly there.", "Just one more test.", "It was a missing comma."]
+PERCHED = ["Good view from up here.", "This one's comfy.", "Mind if I sit here?"]
+PETTED = ["That's nice.", "Hehe.", "Oh! Hello."]
+THUMP = ["I'm fine. I'm fine.", "Again?", "Nailed it."]
+CREW = {1: ["Oh, a helper! Hello, you."], 2: ["Two of you. I can manage two."],
+        3: ["And a-one, a-two, a-three..."], 4: ["Four! Good thing I can juggle."],
+        5: ["Nobody. Move."], 6: ["How many of you ARE there?!"]}
+MINI_COLORS = [0xFFE9A583, 0xFF7F9FB8, 0xFFDDB15C, 0xFF93A96E, 0xFFB98AAE, 0xFFC4633F]
+STARTED = ["On it.", "Let's have a look.", "Right, where were we?"]
+BACK = ["Oh, you're back!", "Welcome back. I dozed off."]
+LATE = ["It's late. Whatever it is will keep until morning.", "Still up? Me too, evidently."]
+
+# The mascot, in its own chunky pixels: x from the middle, y up from the feet.
+PIXEL = 7                             # size of one of those pixels, before scaling
+LEGS, EYES = (-4, -2, 1, 3), (-3, 2)
+GLYPHS = {
+    "heart": (".#.#.", "#####", "#####", ".###.", "..#.."),
+    "drop": (".#.", "###", "###"),
+    "z": ("####", "..#.", ".#..", "####"),
+}
+VIEW_W, VIEW_H, FOOT = 340, 290, 22   # size of the pet's window, before scaling
+
+
+def approach(value, target, rate, dt):
+    return target + (value - target) * math.exp(-rate * dt)
+
+
+class Pet:
+    def __init__(self, desktop, scale=1.0, rng=random):
+        self.desk, self.s, self.rng = desktop, scale, rng
+        self.px = max(2, round(PIXEL * scale))
+        cx, cy = desktop.cursor()
+        self.area = desktop.work_area(cx, cy)
+        self.x = (self.area[0] + self.area[2]) / 2
+        self.y = self.area[1] + 60 * scale
+        self.vx = self.vy = 0.0
+        self.mode, self.timer = "air", 0.0
+        self.support = None           # (hwnd, rect) being stood on; None is the floor
+        self.wins, self.scan = [], 0.0
+        self.t = self.step = 0.0
+        self.facing = 1
+        self.look = [0.0, 0.0]
+        self.squash = self.squash_v = self.rot = self.droop = 0.0
+        self.arms = [0.0, 0.0]        # how far each arm is raised
+        self.blink = 2.0
+        self.happy = self.rubbed = 0.0
+        self.words, self.words_left, self.chat = "", 0.0, 90.0
+        self.bits = []                # floating hearts and z's
+        self.bit_timer = 0.0
+        self.grab = None
+        self.stay = self.quiet = self.nap = False
+        self.hidden = False
+        self.greeted = False
+        self.follow = self.sound = True
+        self.agents = {}              # running subagents: id -> [session, when last heard]
+        self.retired = set()          # finished ones, in case a late note arrives
+        self.minis = []               # what is drawn for them
+        self.level = self.greeted_level = 0
+        self.level_since = 0.0
+        self.sessions = {}            # Claude Code sessions: id -> [state, folder, when]
+
+    # -- behaviour
+
+    def say(self, options, chance=1.0, force=False):
+        if (not self.quiet or force) and self.rng.random() < chance:
+            self.words = self.rng.choice(options)
+            self.words_left = 2.2 + len(self.words) * 0.055
+
+    def set(self, mode, seconds=0.0):
+        self.mode, self.timer = mode, seconds
+
+    def choose(self):
+        r = self.rng.random()
+        if self.stay:
+            r = 0.55 + r * 0.45
+        if r < 0.42:
+            self.facing = self.rng.choice((-1, 1))
+            self.set("walk", self.rng.uniform(2, 7))
+        elif r < 0.55:
+            if not self.leap():
+                self.set("walk", self.rng.uniform(2, 5))
+        elif r < 0.70:
+            self.set("think", self.rng.uniform(4, 8))
+        elif r < 0.84:
+            self.set("type", self.rng.uniform(10, 22))
+            self.say(TYPING, 0.3)
+        else:
+            self.set("idle", self.rng.uniform(2, 6))
+
+    def clear_at(self, index, x, top):
+        """Is the top edge of window `index` uncovered at x?"""
+        return not any(r[0] <= x <= r[2] and r[1] <= top + 2 <= r[3]
+                       for _, r in self.wins[:index])
+
+    def ledges(self):
+        for i, (hwnd, r) in enumerate(self.wins):
+            if self.area[1] + 105 * self.s < r[1] < self.area[3] - 20 * self.s:
+                yield i, hwnd, r
+
+    def leap(self):
+        """Jump onto the top of a nearby window, if there is one."""
+        spots, m = [], 30 * self.s
+        for i, hwnd, r in self.ledges():
+            lo, hi = max(r[0], self.area[0]) + m, min(r[2], self.area[2]) - m
+            if hi <= lo or (self.support and self.support[0] == hwnd):
+                continue
+            x = min(max(self.x + self.rng.uniform(-150, 150) * self.s, lo), hi)
+            if abs(x - self.x) < 650 * self.s and self.y - r[1] < 800 * self.s \
+                    and self.clear_at(i, x, r[1]):
+                spots.append((x, r[1]))
+        if not spots:
+            return False
+        x, top = self.rng.choice(spots)
+        g = self.gravity
+        peak = min(self.y, top) - 45 * self.s
+        up, down = math.sqrt(2 * (self.y - peak) / g), math.sqrt(2 * (top - peak) / g)
+        self.vx, self.vy = (x - self.x) / (up + down), -g * up
+        self.facing = 1 if x > self.x else -1
+        self.support = None
+        self.set("air")
+        return True
+
+    @property
+    def gravity(self):
+        return 1900 * self.s
+
+    def grounded(self):
+        return self.mode not in ("air", "drag")
+
+    def fall(self):
+        self.support, self.vx, self.vy = None, 0.0, 0.0
+        self.set("air")
+
+    # -- being touched
+
+    def press(self, x, y):
+        self.grab = [x, y, self.x - x, self.y - y, False]
+
+    def release(self):
+        if not self.grab:
+            return
+        dragged, self.grab = self.grab[4], None
+        if dragged:
+            self.area = self.desk.work_area(self.x, self.y - 30 * self.s)
+            cap = 1900 * self.s
+            self.vx = min(max(self.vx, -cap), cap)
+            self.vy = min(max(self.vy, -cap), cap)
+            self.support = None
+            self.set("air")
+        else:
+            self.nap = False
+            for s in self.sessions.values():
+                if s[0] == "waiting":     # a click means "yes, I saw"
+                    s[0] = "seen"
+            self.cheer()
+
+    def cheer(self, words=PETTED, chance=0.5):
+        self.happy = 2.2
+        self.squash_v = -5
+        if self.grounded() and self.mode != "watch":
+            self.set("idle", 2.5)
+        self.say(words, chance)
+
+    def rub(self, distance):
+        self.rubbed += distance / self.s
+        if self.rubbed > 260 and self.happy <= 0 and self.mode != "drag":
+            self.rubbed = 0
+            if self.mode == "sleep":
+                self.happy = 1.5      # smiles, but keeps sleeping
+            else:
+                self.cheer()
+
+    # -- following Claude Code
+
+    def hear(self, note):
+        """React to a note from a Claude Code hook."""
+        event, sid = note.get("event"), str(note.get("session"))
+        folder = str(note.get("folder") or "")[:28]
+        if folder.startswith("scratch-"):
+            folder = ""
+        old = self.sessions.get(sid)
+        state = old[0] if old else None
+        agent = note.get("agent")
+        if event in ("SessionEnd", "Interrupt") or \
+                event in ("Stop", "StopFailure") and not note.get("more"):
+            self.agents = {k: a for k, a in self.agents.items() if a[0] != sid}
+        if event in ("SessionEnd", "Interrupt"):
+            self.sessions.pop(sid, None)
+            return
+        if event == "SubagentStop":
+            self.agents.pop(agent, None)
+            self.retired.add(agent)
+            return
+        if event == "SubagentStart":
+            self.retired.discard(agent)
+        if agent and agent not in self.retired:
+            self.agents[agent] = [sid, self.t]
+        if event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+            if note.get("sub") and state != "waiting":
+                return                    # a helper's steps; the session speaks for itself
+            if state == "done" and self.t - old[2] < 1:
+                return                    # a straggler that arrived after the finish
+        new = {"UserPromptSubmit": "busy", "PreToolUse": "tool", "PostToolUse": "busy",
+               "PostToolUseFailure": "busy", "Notification": "waiting",
+               "Stop": "done", "StopFailure": "done"}.get(event)
+        if not new:
+            return
+        if event == "PreToolUse" and note.get("tool") in ("AskUserQuestion", "ExitPlanMode"):
+            new = "waiting"
+        self.sessions[sid] = [new, folder, self.t]
+        if not self.follow or self.nap:
+            return
+        asks = new == "waiting" and state != "waiting"
+        tune = "input" if asks else "alert" if event == "StopFailure" else \
+            "done" if event == "Stop" and not note.get("more") else None
+        if tune and self.sound and not self.hidden:    # never over a full-screen app
+            self.desk.play(tune)
+        if self.mode in ("air", "drag"):
+            return
+        where = " in " + folder if folder else ""
+        if asks:
+            self.say([f"Psst! Claude needs you{where}."])
+            self.words_left += 4
+        elif event == "UserPromptSubmit":
+            self.say(STARTED, 0.5)
+        elif event == "StopFailure":
+            self.say([f"Hm, something went wrong{where}."])
+        elif event == "Stop" and not note.get("more"):
+            self.cheer([f"All done{where}!"], 1)
+
+    def work(self):
+        """What the sessions add up to: "waiting", "tool", "busy" or None."""
+        if not self.follow or self.nap:
+            return None
+        # A session that has been silent this long was probably closed.
+        self.sessions = {k: s for k, s in self.sessions.items() if self.t - s[2] < 1200}
+        self.agents = {k: a for k, a in self.agents.items() if self.t - a[1] < 1200}
+        states = [s[0] for s in self.sessions.values()]
+        if self.agents:
+            states.append("agents")
+        return next((w for w in ("waiting", "agents", "tool", "busy") if w in states), None)
+
+    def crew(self, dt):
+        """Keep one mini Clawd per subagent, each heading for its place."""
+        known = {m["id"] for m in self.minis if not m["left"]}
+        for i in self.agents:
+            if i not in known:
+                used = [m["color"] for m in self.minis]
+                color = min(MINI_COLORS, key=used.count)
+                self.minis.append({"id": i, "color": color, "x": 0.0, "y": -20.0, "rot": 0.0,
+                                   "size": 0.0, "back": False, "left": False})
+        for m in self.minis:
+            m["left"] = m["id"] not in self.agents
+            on = self.mode == "watch" and not m["left"]
+            m["size"] = approach(m["size"], 1 if on else 0, 11, dt)
+        self.minis = [m for m in self.minis if not (m["left"] and m["size"] < 0.05)]
+
+        here = [m for m in self.minis if not m["left"]]
+        n = len(here)
+        level = min(n, 6)
+        if level != self.level:
+            self.level, self.level_since = level, self.t
+        if not n:
+            self.greeted_level = 0
+        elif self.mode == "watch" and level > self.greeted_level and self.t - self.level_since > 0.8:
+            self.greeted_level = level     # wait for the count to settle before remarking
+            self.say(CREW[level])
+        for i, m in enumerate(here):
+            rot, back = 0.0, False
+            if level == 1:
+                x, y = 66 * self.side, 0
+            elif level == 2:
+                x, y = (-66, 66)[i], 0
+            elif level == 3:                # a choir, bouncing in turn
+                x, y = (62 + 40 * i) * self.side, -8 * max(0, math.sin(self.t * 7 - i * 1.1))
+            elif level == 4:                # juggled
+                a = self.t * 3.2 + i * math.tau / 4
+                x, y, rot = 48 * math.cos(a), -106 + 36 * math.sin(a), math.degrees(a) % 360
+            elif level == 5:                # a tower that sways more the higher it gets
+                x, y = math.sin(self.t * 1.9) * (i + 1) ** 2 * 0.9, -56 - 22 * i
+            else:                           # rings around him
+                a = self.t * 2.3 + i * math.tau / n
+                x, y, back = 116 * math.cos(a), -6 + 6 * math.sin(a), math.sin(a) < 0
+            m["x"] = approach(m["x"], x, 16, dt)
+            m["y"] = approach(m["y"], y, 16, dt)
+            m["rot"], m["back"] = rot, back
+
+    @property
+    def side(self):
+        """Which side of him has more room on the screen."""
+        return 1 if self.x < (self.area[0] + self.area[2]) / 2 else -1
+
+    # -- time passing
+
+    def tick(self, dt):
+        self.t += dt
+        self.timer -= dt
+        self.words_left -= dt
+        self.happy -= dt
+        self.rubbed = max(0.0, self.rubbed - 90 * dt)
+        self.scan -= dt
+        if self.scan <= 0:
+            self.scan = 0.2
+            self.wins = self.desk.windows()
+            self.hidden = self.mode != "drag" and self.desk.fullscreen_app(self.x, self.y - 10)
+            if self.grounded():
+                self.area = self.desk.work_area(self.x, self.y - 10)
+        cursor = self.desk.cursor()
+        idle = self.desk.idle_seconds()
+
+        if self.grab:
+            self.drag(cursor, dt)
+        elif self.mode == "air":
+            self.fly(dt)
+        else:
+            self.stand()
+            if self.grounded():
+                self.live(dt, idle)
+        self.animate(dt, cursor)
+
+    def drag(self, cursor, dt):
+        g = self.grab
+        if not g[4] and math.hypot(cursor[0] - g[0], cursor[1] - g[1]) > 5 * self.s:
+            g[4] = True
+            self.nap = False
+            self.support = None
+            self.set("drag")
+        if g[4]:
+            nx, ny = cursor[0] + g[2], cursor[1] + g[3]
+            self.vx = approach(self.vx, (nx - self.x) / dt, 18, dt)
+            self.vy = approach(self.vy, (ny - self.y) / dt, 18, dt)
+            self.x, self.y = nx, ny
+
+    def fly(self, dt):
+        self.vy += self.gravity * dt
+        old = self.y
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        left, right = self.area[0] + 44 * self.s, self.area[2] - 44 * self.s
+        if not left <= self.x <= right:
+            self.x = min(max(self.x, left), right)
+            self.vx *= -0.45
+        if self.vy <= 0:
+            return
+        for i, hwnd, r in self.ledges():
+            if old <= r[1] + 1 and self.y >= r[1] and r[0] < self.x < r[2] \
+                    and self.clear_at(i, self.x, r[1]):
+                return self.land(r[1], (hwnd, r))
+        if self.y >= self.area[3]:
+            self.land(self.area[3], None)
+
+    def land(self, y, support):
+        hard = self.vy > 1500 * self.s
+        self.squash_v = min(self.vy / self.s / 110, 13)
+        self.y, self.support = y, support
+        self.vx = self.vy = 0.0
+        self.set("idle", self.rng.uniform(1, 2.5))
+        if not self.greeted:
+            self.greeted = True
+            self.say(HELLO)
+        elif hard:
+            self.say(THUMP, 0.5)
+        elif support:
+            self.say(PERCHED, 0.25)
+
+    def stand(self):
+        """Ride along with the window underfoot, or notice that it has gone."""
+        if not self.support:
+            if abs(self.y - self.area[3]) > 1:
+                self.fall()
+            return
+        hwnd, old = self.support
+        r = self.desk.rect(hwnd)
+        if not r:
+            return self.fall()
+        self.x += r[0] - old[0]
+        self.y = r[1]
+        self.support = (hwnd, r)
+        index = next((i for i, w in enumerate(self.wins) if w[0] == hwnd), None)
+        if index is None or not r[0] <= self.x <= r[2] or \
+                r[1] <= self.area[1] + 100 * self.s or not self.clear_at(index, self.x, r[1]):
+            self.fall()
+
+    def live(self, dt, idle):
+        work = self.work()
+        if self.mode == "sleep":
+            if work or (not self.nap and idle < 1.5):
+                self.set("idle", 0 if work else 3)
+                self.squash_v = -4
+                self.say(BACK, 0 if work else 0.7)
+            return
+        if work and (self.happy <= 0 or work in ("waiting", "agents")):
+            room = 135 * self.s
+            if work == "agents" and not (self.support or self.stay) and \
+                    not self.area[0] + room <= self.x <= self.area[2] - room:
+                self.facing = self.side       # step away from the edge to fit everyone in
+                self.mode = "walk"
+                return self.walk(dt)
+            pose = {"waiting": "alert", "agents": "watch", "tool": "type", "busy": "think"}[work]
+            settled = self.mode in ("type", "think") and self.timer > 0
+            if self.mode != pose and (work in ("waiting", "agents") or not settled):
+                self.set(pose, 1.5)       # long enough that quick steps don't flicker
+            return
+        if self.mode in ("alert", "watch"):
+            self.set("idle", 1)
+        if self.nap or (idle > 180 and not work):
+            self.words_left = 0
+            return self.set("sleep")
+
+        self.chat -= dt
+        if self.chat <= 0:
+            self.chat = self.rng.uniform(150, 420)
+            late = datetime.now().hour < 5 or datetime.now().hour >= 23
+            self.say(LATE if late and self.rng.random() < 0.5 else MUSINGS)
+
+        if self.mode == "walk":
+            self.walk(dt)
+        if self.timer <= 0 and self.grounded():
+            if self.mode in ("idle", "walk") and self.rng.random() < 0.3:
+                self.set("idle", self.rng.uniform(1, 3))
+            else:
+                self.choose()
+
+    def walk(self, dt):
+        self.x += self.facing * 46 * self.s * dt
+        self.step += dt * 9
+        r = self.support[1] if self.support else self.area
+        m = (30 if self.support else 46) * self.s
+        past = self.x < r[0] + m if self.facing < 0 else self.x > r[2] - m
+        if past:
+            if self.support and self.rng.random() < 0.35:
+                self.vx, self.vy = self.facing * 150 * self.s, -330 * self.s
+                self.support = None
+                self.set("air")
+            else:
+                self.facing *= -1
+
+    def animate(self, dt, cursor):
+        self.crew(dt)
+        level = self.level if self.mode == "watch" else 0
+        if level >= 5:
+            self.step += dt * (6 if level == 5 else 19)
+        self.squash_v += (-190 * self.squash - 13 * self.squash_v) * dt
+        self.squash = min(max(self.squash + self.squash_v * dt, -0.3), 0.38)
+        lean = {"drag": min(max(self.vx / self.s / 35, -30), 30),
+                "air": min(max(self.vx / self.s / 40, -20), 20),
+                "walk": 3 * self.facing}.get(self.mode, 0)
+        self.rot = approach(self.rot, lean, 10, dt)
+        low = {"sleep": 2, "type": 1}.get(self.mode, 0)
+        self.droop = approach(self.droop, low, 6, dt)
+        for i in (0, 1):
+            up = 0.0
+            if self.mode in ("air", "drag"):
+                up = 2 + 0.5 * math.sin(self.t * 14 + i * math.pi)
+            elif self.happy > 0 and self.mode != "sleep":
+                up = 1.5 + math.sin(self.t * 13)
+            elif self.mode == "alert":
+                up = (2 + math.sin(self.t * 11)) if i == 1 else 0
+            elif level == 2:                # a hand up for whichever one he is watching
+                up = 1.2 * ((math.sin(self.t * 1.6) > 0) == (i == 1))
+            elif level == 3:                # conducting
+                up = 1.2 + 1.2 * math.sin(self.t * 7 + i * math.pi)
+            elif level == 4:
+                up = 1.5 + 0.8 * math.sin(self.t * 12.8 + i * math.pi)
+            elif level == 5:                # arms out for balance
+                up = 0.6 + 0.9 * math.sin(self.t * 1.9 + i * math.pi)
+            elif level == 6:
+                up = 1.4 + 1.4 * math.sin(self.t * 21 + i * 2)
+            elif self.mode == "type":
+                up = 0.6 * (math.sin(self.t * 19 + i * math.pi) > 0)
+            elif self.mode == "think" and i == 1:
+                up = 1.5
+            elif self.mode == "walk":
+                up = 0.35 * math.sin(self.step + i * math.pi)
+            self.arms[i] = approach(self.arms[i], up, 22, dt)
+
+        ex, ey = cursor[0] - self.x, cursor[1] - (self.y - 35 * self.s)
+        dist = math.hypot(ex, ey) or 1
+        pull = min(dist / (120 * self.s), 1)
+        lx, ly = ex / dist * pull, ey / dist * pull
+        if self.mode == "walk":
+            lx, ly = self.facing, 0.1
+        elif self.mode == "sleep":
+            lx = ly = 0
+        elif self.mode == "type":
+            lx, ly = math.sin(self.t * 1.6) * 0.6, 0.5
+        elif self.mode == "think":
+            lx, ly = 0.55 * self.facing, -0.9
+        if level:
+            lx, ly = {1: (self.side, 0.6), 2: (math.copysign(1, math.sin(self.t * 1.6)), 0.3),
+                      3: (self.side, 0), 4: (math.cos(self.t * 6.4), -1),
+                      5: (math.sin(self.t * 1.9), -1),
+                      6: (math.copysign(1, math.sin(self.t * 8)), math.sin(self.t * 5))}[level]
+        self.look[0] = approach(self.look[0], lx, 9, dt)
+        self.look[1] = approach(self.look[1], ly, 9, dt)
+
+        self.blink -= dt
+        if self.blink < -0.13:
+            self.blink = self.rng.uniform(1.8, 5.5)
+
+        self.bit_timer -= dt
+        if self.bit_timer <= 0:
+            if self.mode == "sleep":
+                self.bits.append([18, -50, 0.0, "z"])
+                self.bit_timer = 1.5
+            elif self.happy > 0.5:
+                self.bits.append([self.rng.uniform(-28, 28), -62, 0.0, "heart"])
+                self.bit_timer = 0.3
+            elif level >= 5:
+                way = self.rng.choice((-1, 1))
+                self.bits.append([way * 24, -52, 0.0, "drop"])
+                self.bit_timer = 0.9 if level == 5 else 0.28
+        for b in self.bits:
+            b[2] += dt
+        self.bits = [b for b in self.bits if b[2] < 2.2]
+
+    # -- looks
+
+    def box(self, c, x, y, w, h, color):
+        """A rectangle in mascot pixels, snapped to the screen's so it stays crisp."""
+        x0, y0 = round(x * self.px), round(y * self.px)
+        c.rect(x0, y0, round((x + w) * self.px) - x0, round((y + h) * self.px) - y0, color)
+
+    def glyph(self, c, name, x, y, size, color):
+        for row, line in enumerate(GLYPHS[name]):
+            for col, dot in enumerate(line):
+                if dot == "#":
+                    c.rect(round(x) + col * size, round(y) + row * size, size, size, color)
+
+    def draw(self, c):
+        ox, oy = c.w // 2, c.h - round(FOOT * self.s)
+        if self.mode == "alert" and self.t % 2 < 1:       # two little hops, then a rest
+            oy -= round(abs(math.sin(self.t % 2 * math.tau)) * self.px)
+        loose = self.mode in ("air", "drag")
+        c.clear()
+        for m in self.minis:
+            if m["back"]:
+                self.draw_mini(c, ox, oy, m)
+
+        # Held or falling, it swings about its middle rather than its feet.
+        lift = 4 if loose else 0
+        c.place(ox, oy - lift * self.px, 1, rot=self.rot if loose else 0)
+        breath = 0.14 * (math.sin(self.t * (1.6 if self.mode == "sleep" else 2.8)) > 0.2)
+        sink = min(max(self.droop + self.squash * 6 + breath, -0.7), 2)
+        level = self.level if self.mode == "watch" else 0
+        if level == 1:
+            sink += 0.3 * (math.sin(self.t * 3) > 0.6)      # an approving nod
+        if self.mode == "walk" or level == 6:
+            sink = 0.3 * (math.sin(self.step * 2) > 0)
+        floor, top = lift, lift - 8 + sink
+
+        self.draw_legs(c, top + 5, floor)
+        self.box(c, -4, top, 8, 6, CLAY)
+        for i, x in enumerate((-6, 3)):
+            self.box(c, x, top + 2 - self.arms[i], 3, 2, CLAY)
+        self.draw_eyes(c, top)
+        if level == 3:                                      # the baton
+            i = 1 if self.side > 0 else 0
+            self.box(c, 5.6 * self.side - 0.2, top - 1.2 - self.arms[i], 0.4, 3.4, 0xFFC98F3C)
+        if self.mode == "type":
+            self.box(c, -2.75, floor - 3.5, 5.5, 3.5, LID)
+            self.box(c, -3.25, floor - 0.5, 6.5, 0.5, LID_EDGE)
+            self.box(c, -0.5, floor - 2.4, 1, 1, CREAM)
+
+        c.place(ox, oy, 1)
+        if self.mode == "think":
+            for i in range(int(self.t * 2.5) % 4):
+                self.box(c, -1.75 + i * 1.5, -10, 0.6, 0.6, CLAY)
+        if self.mode == "alert" and self.words_left <= 0:
+            self.box(c, -0.5, -12.5, 1, 2, CLAY)
+            self.box(c, -0.5, -10, 1, 1, CLAY)
+        for m in self.minis:
+            if not m["back"]:
+                self.draw_mini(c, ox, oy, m)
+        c.place(ox, oy, 1)
+        self.draw_bits(c)
+        if level == 6 and self.words_left <= 0:
+            label = f"x{len(self.agents)}"
+            c.place(ox, oy, self.s)
+            w, h = c.measure(label, 14, 100)
+            c.round_rect(-w / 2 - 6, -76 - h, w + 12, h + 4, 8, CREAM, LINE, 1.2)
+            c.text(label, -w / 2, -74 - h, w + 4, h + 4, 14, INK)
+        if self.words_left > 0:
+            c.place(ox, oy, self.s)
+            self.draw_bubble(c)
+
+    def draw_mini(self, c, ox, oy, m):
+        """A helper: the same creature in small, with feet at (x, y)."""
+        if m["size"] < 0.05:
+            return
+        px, mine = max(1, round(3 * self.s)), MINI_COLORS.index(m["color"])
+        beat = self.t * 9 + mine * 1.3
+        c.place(ox + round(m["x"] * self.s), oy + round(m["y"] * self.s) - 4 * px,
+                m["size"], rot=m["rot"])
+
+        def box(x, y, w, h, color=m["color"]):
+            c.rect(round(x * px), round((y + 4) * px), round(w * px), round(h * px), color)
+
+        running = self.level in (4, 6)
+        for i, x in enumerate(LEGS):
+            box(x, -2, 1, 2 - (running and math.sin(beat * 2 + i * math.pi) > 0))
+        box(-4, -8, 8, 6)
+        up = {3: 2, 4: 2, 5: 0.5}.get(self.level, 0)
+        box(-6, -6 - up - (math.sin(beat * 2) > 0), 2, 2)
+        box(4, -6 - up - (math.sin(beat * 2) < 0), 2, 2)
+        for x in EYES:
+            if (self.t + mine * 0.7) % 3.1 < 0.12:
+                box(x, -6.4, 1, 0.4, EYE)
+            else:
+                box(x, -7, 1, 1, EYE)
+        if self.level <= 2:                 # hard at work
+            box(-3, -3, 6, 3, LID)
+            box(-0.5, -2, 1, 1, CREAM)
+
+    def draw_legs(self, c, hip, floor):
+        for i, x in enumerate(LEGS):
+            foot = floor
+            if self.mode == "walk" or self.mode == "watch" and self.level >= 5:   # diagonal pairs take turns
+                foot -= 0.9 * max(0, math.sin(self.step + (i % 2) * math.pi))
+            elif self.mode == "drag":
+                foot += 0.5 * math.sin(self.t * 12 + i * 1.7)
+            if foot > hip:
+                self.box(c, x, hip, 1, foot - hip, CLAY)
+
+    def draw_eyes(self, c, top):
+        # Glances are half a pixel at most, so the face always stays Clawd's.
+        dx, dy = round(self.look[0]) / 2, round(self.look[1]) / 2
+        for side, x in enumerate(EYES):
+            x, y = x + dx, top + 1 + dy
+            if self.mode == "sleep" or (self.blink < 0 and self.happy <= 0):
+                self.box(c, x, y + 0.6, 1, 0.3, EYE)
+            elif self.happy > 0:              # > <
+                way, u = (1 if side == 0 else -1), self.px
+                mid = (EYES[side] + 0.5) * u
+                pts = [(-.65, -.75), (.65, -.2), (.65, .2), (-.65, .75), (-.65, .3), (.05, 0),
+                       (-.65, -.3)]
+                c.poly([(mid + px * way * u, (top + 1.9 + py) * u) for px, py in pts], EYE)
+            else:
+                self.box(c, x, y, 1, 1, EYE)
+
+    def draw_bits(self, c):
+        for x, y, age, kind in self.bits:
+            if kind == "drop":                # flung off sideways, then falls
+                fade = int(255 * min(1, max(0, (0.8 - age) * 4)))
+                self.glyph(c, kind, (x + math.copysign(45, x) * age) * self.s,
+                           (y - 45 * age + 110 * age * age) * self.s, max(1, round(2 * self.s)),
+                           fade << 24 | 0x6FA8CF)
+                continue
+            fade = int(255 * min(1, age * 5, (2.2 - age) * 1.4))
+            x, y = x + math.sin(age * 3) * 4, y - age * 20
+            if kind == "z":
+                x += age * 9
+            size = max(1, round((2.5 if kind == "z" else 2) * self.s))
+            self.glyph(c, kind, x * self.s, y * self.s, size,
+                       fade << 24 | (SNOOZE if kind == "z" else HEART))
+
+    def draw_bubble(self, c):
+        w, h = c.measure(self.words, 13, 215)
+        bw, bh, bottom = w + 18, h + 12, -76
+        # Slide sideways to stay on the screen.
+        reach = VIEW_W / 2 - 4
+        lo = max(-reach, (self.area[0] - self.x) / self.s + 4)
+        hi = min(reach, (self.area[2] - self.x) / self.s - 4) - bw
+        x = min(max(-bw / 2, lo), max(lo, hi))
+        c.round_rect(x, bottom - bh, bw, bh, 10, CREAM, LINE, 1.2)
+        c.poly([(-5, bottom - 1.2), (5, bottom - 1.2), (0, bottom + 6)], CREAM)
+        c.curve(-5, bottom, -2.5, bottom + 3, 0, bottom + 6, 1.2, LINE)
+        c.curve(5, bottom, 2.5, bottom + 3, 0, bottom + 6, 1.2, LINE)
+        c.text(self.words, x + 9, bottom - bh + 6, w, h + 4, 13, INK)
+
+
+# --------------------------------------------------------------- The window
+
+class App:
+    def __init__(self):
+        self.desk = Desktop()
+        scale = user32.GetDpiForSystem() / 96
+        self.pet = Pet(self.desk, scale)
+        self.canvas = Canvas(round(VIEW_W * scale / 2) * 2, round(VIEW_H * scale))
+        self.proc = WNDPROC(self.handle)
+        inst = kernel32.GetModuleHandleW(None)
+        cls = WNDCLASS(proc=self.proc, instance=inst, name="ClaudeDesktopPet",
+                       cursor=user32.LoadCursorW(None, P(32649)))
+        user32.RegisterClassW(C.byref(cls))
+        # Layered, always on top, not in the taskbar, never takes focus.
+        self.hwnd = user32.CreateWindowExW(0x08080088, cls.name, "Claude", 0x80000000,
+                                           0, 0, self.canvas.w, self.canvas.h,
+                                           None, None, inst, None)
+        if not self.hwnd:
+            raise C.WinError(C.get_last_error())
+        self.desk.own = self.hwnd
+        self.mouse = None
+        self.shown = False
+        self.frame = 0
+        self.then = time.perf_counter()
+        self.tick()
+        user32.SetTimer(self.hwnd, P(1), 16, None)
+
+    def tick(self):
+        now = time.perf_counter()
+        dt, self.then = min(max(now - self.then, 0.001), 0.05), now
+        self.pet.tick(dt)
+        self.frame += 1
+        if self.pet.hidden == self.shown:
+            self.shown = not self.pet.hidden
+            user32.ShowWindow(self.hwnd, 4 if self.shown else 0)
+        if self.shown and self.frame % 120 == 0:   # stay above other topmost windows
+            user32.SetWindowPos(self.hwnd, W.HWND(-1), 0, 0, 0, 0, 0x13)
+        # Asleep, a third of the frames is plenty.
+        if self.shown and (self.pet.mode != "sleep" or self.frame % 3 == 0):
+            self.paint()
+
+    def paint(self):
+        c, p = self.canvas, self.pet
+        p.draw(c)
+        gdip.GdipFlush(c.g, 1)
+        pos = W.POINT(round(p.x) - c.w // 2, round(p.y) - c.h + round(FOOT * p.s))
+        user32.UpdateLayeredWindow(self.hwnd, None, C.byref(pos), C.byref(W.SIZE(c.w, c.h)),
+                                   c.dc, C.byref(W.POINT(0, 0)), 0,
+                                   C.byref(BLEND(0, 0, 255, 1)), 2)
+
+    def menu(self):
+        p, m = self.pet, user32.CreatePopupMenu()
+        user32.AppendMenuW(m, 0, P(1), "Wake up" if p.mode == "sleep" else "Take a nap")
+        user32.AppendMenuW(m, 8 if p.stay else 0, P(2), "Stay put")
+        user32.AppendMenuW(m, 8 if p.quiet else 0, P(3), "No talking")
+        user32.AppendMenuW(m, 8 if p.sound else 0, P(6), "Sounds")
+        user32.AppendMenuW(m, 8 if p.follow else 0, P(5), "Follow Claude Code")
+        user32.AppendMenuW(m, 0x800, None, None)
+        user32.AppendMenuW(m, 0, P(4), "Bye for now")
+        x, y = self.desk.cursor()
+        user32.SetForegroundWindow(self.hwnd)   # so clicking elsewhere closes the menu
+        pick = user32.TrackPopupMenu(m, 0x100, x, y, 0, self.hwnd, None)
+        user32.DestroyMenu(m)
+        if pick == 1:
+            p.nap = p.mode != "sleep"
+        elif pick == 2:
+            p.stay = not p.stay
+            if p.stay and p.mode == "walk":
+                p.set("idle", 2)
+        elif pick == 3:
+            p.quiet = not p.quiet
+            p.words_left = 0
+        elif pick == 6:
+            p.sound = not p.sound
+        elif pick == 5:
+            p.follow = not p.follow
+        elif pick == 4:
+            user32.DestroyWindow(self.hwnd)
+
+    def receive(self, lp):
+        d = C.cast(lp, C.POINTER(COPYDATA)).contents
+        if d.kind == 0xC1A3D and d.data and d.size < 4096:
+            try:
+                note = json.loads(C.string_at(d.data, d.size))
+            except ValueError:
+                return
+            if isinstance(note, dict):
+                self.pet.hear(note)
+
+    def handle(self, hwnd, msg, wp, lp):
+        try:
+            if msg == 0x113:                       # timer
+                self.tick()
+                return 0
+            if msg == 0x201:                       # left button down
+                user32.SetCapture(hwnd)
+                self.pet.press(*self.desk.cursor())
+                return 0
+            if msg == 0x202:                       # left button up
+                self.pet.release()
+                user32.ReleaseCapture()
+                return 0
+            if msg == 0x215:                       # capture lost
+                self.pet.release()
+                return 0
+            if msg == 0x200:                       # mouse move
+                x, y = self.desk.cursor()
+                if self.mouse and not self.pet.grab:
+                    d = math.hypot(x - self.mouse[0], y - self.mouse[1])
+                    if d < 80 * self.pet.s:
+                        self.pet.rub(d)
+                self.mouse = (x, y)
+                return 0
+            if msg == 0x205:                       # right button up
+                self.menu()
+                return 0
+            if msg == 0x4A:                        # a note from a Claude Code hook
+                self.receive(lp)
+                return 1
+            if msg == 0x21:                        # never activate on click
+                return 3
+            if msg == 2:                           # destroyed
+                user32.PostQuitMessage(0)
+                return 0
+        except Exception:
+            crash()
+        return user32.DefWindowProcW(hwnd, msg, wp, lp)
+
+
+def crash():
+    home = sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__)
+    path = os.path.join(os.path.dirname(home), "claude_pet_error.log")
+    with open(path, "w", encoding="utf-8") as f:
+        traceback.print_exc(file=f)
+    os._exit(1)
+
+
+def main():
+    user32.SetProcessDpiAwarenessContext(P(-4))
+    mutex = kernel32.CreateMutexW(None, False, "ClaudeDesktopPet")
+    if C.get_last_error() == 183:
+        return      # one of me is enough
+    app = App()
+    msg = W.MSG()
+    while user32.GetMessageW(C.byref(msg), None, 0, 0) > 0:
+        user32.DispatchMessageW(C.byref(msg))
+    del app, mutex
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        crash()

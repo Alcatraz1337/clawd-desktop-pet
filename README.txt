@@ -1,0 +1,47 @@
+CLAWD, THE CLAUDE CODE DESKTOP PET
+==================================
+
+You need
+  - Windows 10 or 11
+  - Claude Code (desktop app or terminal)
+  - Python 3.8 or newer and an internet connection, only to build and install him.
+    The finished Clawd.exe needs neither. To get Python:
+        winget install Python.Python.3.12
+
+Install
+  1. Unzip this folder (right-click it, then Extract All).
+  2. Double-click install.py.
+     If it opens in an editor instead, open a terminal in this folder and run:
+        py install.py
+  It builds Clawd.exe, installs it and starts him. From then on he starts by himself
+  when you log in. To stop that: Task Manager, Startup apps, Clawd, Disable.
+  If you close him, start him again from the Start menu: "Clawd".
+  Keep this folder if you want to update or remove him later. The build and dist
+  folders in it can be deleted.
+
+What he does
+  - Types or thinks while a Claude Code session is working
+  - Waves, with a sound, when a session needs you
+  - Cheers, with a sound, when a session finishes
+  - Brings out a mini Clawd for every subagent
+  - Naps when you are away. Click him, or pick him up and throw him.
+  - Right-click him for the menu: sounds, talking, staying put, and closing him
+
+What the installer changes
+  - Puts Clawd in          AppData\Local\Programs\Clawd   in your user folder
+  - Adds hooks to          .claude\settings.json    (your other settings are kept, and the
+    original is saved beside it as settings.json.before-clawd)
+  - Adds "Clawd" to the Start menu and to the apps that start when you log in
+
+Privacy
+  The hooks tell Clawd the event, tool name, folder name, and session and subagent IDs.
+  They never pass on your prompts, code or replies, and nothing leaves your PC.
+
+Update
+  Run the newer package's install.py. It replaces the old version.
+
+Remove
+  Open a terminal in this folder and run:
+      py install.py remove
+
+An unofficial fan project. Clawd and Claude belong to Anthropic.
