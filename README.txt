@@ -29,7 +29,10 @@ What he does
     pats fix that), being ignored bores him, and long days make him sleepy.
   - Remembers you: how many days you have known each other, and where he likes to nap.
     Put him down gently in the same place a few times and it becomes his spot.
-  - Right-click him for the menu: his mood, sounds, talking, staying put, and closing him
+  - Plays. Right-click him and choose "Play ball", then throw it: he brings it back, unless
+    he is grumpy or worn out. Left lying around, he kicks it about himself.
+  - Eats snacks, also from the menu. They cheer him up and perk him up, until he is full.
+  - Right-click him for the menu: his mood, toys, sounds, talking, staying put, and closing him
 
 What the installer changes
   - Puts Clawd in          AppData\Local\Programs\Clawd   in your user folder

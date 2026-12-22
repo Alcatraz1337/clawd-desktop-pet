@@ -11,7 +11,7 @@ while a session works, waves when one needs you, and cheers when one finishes.
 Every subagent shows up as a mini Clawd, and the more there are, the busier he gets.
 
 He has moods, which come from how he is treated and how his day is going, and he
-remembers you between runs (see clawd_memory.py).
+remembers you between runs (see clawd_memory.py). He also has toys (clawd_toys.py).
 """
 import array
 import ctypes as C
@@ -27,6 +27,7 @@ from ctypes import wintypes as W
 from datetime import datetime
 
 from clawd_memory import Memory
+from clawd_toys import SIZE, Toy
 
 # ---------------------------------------------------------------- Win32 setup
 
@@ -158,6 +159,7 @@ for _name, *_args in [
 CLAY, EYE, INK = 0xFFD97757, 0xFF000000, 0xFF33251F
 CREAM, LINE = 0xFFFAF9F5, 0xFFE0D9CB
 LID, LID_EDGE = 0xFF8E9AA3, 0xFF6C7881
+BED, BED_EDGE, CRUMB = 0xFF7F9FB8, 0xFF64839C, 0xC98F3C
 HEART, SNOOZE, TUNE = 0xE0607E, 0x8A7F78, 0x7F9FB8
 
 
@@ -410,18 +412,24 @@ TICKLED = ["Hehe, stop, that tickles!", "Again! Again!"]
 FOND = ["You're my favourite.", "I was hoping you'd do that.", "Best part of my day."]
 BORED = ["Are you busy?", "What are we doing?", "I counted the pixels. Twice."]
 PLAYFUL = ["Catch me!", "Race you!", "Wheee!"]
+FETCH = ["Got it!", "Mine! I mean, yours.", "Again?"]
+NO_BALL = {"grumpy": ["Fetch it yourself.", "Hmph. No."], "sleepy": ["Too tired to run...", "Later?"]}
+TOO_FAR = ["That's a different screen. I don't do screens.", "It went... over there."]
+YUM = ["Crunchy.", "Oh, chocolate chip!", "For me? Too late, eaten."]
+FULL = ["I couldn't possibly. Later.", "Saving that one."]
 AGAIN = ["Back already!", "Me again."]
 LATE = ["It's late. Whatever it is will keep until morning.", "Still up? Me too, evidently."]
 
 # What he does with his free time, by mood. Not a number of times: relative odds.
 WEIGHTS = {
-    "content": {"walk": 42, "leap": 13, "think": 15, "type": 14, "idle": 16},
-    "playful": {"walk": 15, "leap": 25, "hop": 25, "come": 25, "idle": 10},
-    "bored": {"walk": 20, "come": 40, "think": 20, "idle": 20},
+    "content": {"walk": 42, "leap": 13, "think": 15, "type": 14, "idle": 16, "kick": 12},
+    "playful": {"walk": 15, "leap": 25, "hop": 25, "come": 25, "idle": 10, "kick": 45},
+    "bored": {"walk": 20, "come": 40, "think": 20, "idle": 20, "kick": 40},
     "sleepy": {"stretch": 30, "doze": 45, "idle": 25},
     "grumpy": {"walk": 15, "sulk": 65, "idle": 20},
 }
-ROAMING = ("walk", "leap", "come")
+ROAMING = ("walk", "leap", "come", "kick")
+TOY_ERRANDS = ("ball", "snack", "give", "kick")
 
 # The mascot, in its own chunky pixels: x from the middle, y up from the feet.
 PIXEL = 7                             # size of one of those pixels, before scaling
@@ -429,6 +437,7 @@ LEGS, EYES = (-4, -2, 1, 3), (-3, 2)
 GLYPHS = {
     "heart": (".#.#.", "#####", "#####", ".###.", "..#.."),
     "drop": (".#.", "###", "###"),
+    "crumb": ("##", "##"),
     "puff": (".##..", "####.", "#####"),
     "note": (".##", ".#.", ".#.", "##.", "##."),
     "z": ("####", "..#.", ".#..", "####"),
@@ -447,7 +456,11 @@ class Pet:
         self.energy, self.sore = self.memory.energy, self.memory.sore
         self.joy = self.boredom = 0.0
         self.mood = "content"
-        self.errand = None            # "cursor" or "bed", when walking somewhere on purpose
+        # When walking somewhere on purpose: "cursor", "bed", or one of TOY_ERRANDS.
+        self.errand = None
+        self.ball = self.snack = None
+        self.full = 0.0               # how many snacks he has had lately, more or less
+        self.diving = False           # jumping down past any windows, to the floor
         self.doze = self.tossed = self.placed = False
         self.tickles = 0.0            # recent pats
         self.zoomies = rng.uniform(900, 2400)
@@ -495,7 +508,7 @@ class Pet:
 
     def choose(self):
         odds = {k: v for k, v in WEIGHTS[self.mood].items()
-                if not (self.stay and k in ROAMING)}
+                if not (self.stay and k in ROAMING) and (k != "kick" or self.kickable())}
         pick = self.rng.choices(list(odds), list(odds.values()))[0]
         if pick == "come" and not self.approachable():
             pick = "walk"
@@ -508,6 +521,8 @@ class Pet:
             self.set("walk", 20, errand="cursor")
             if self.mood == "playful":
                 self.say(PLAYFUL, 0.4)
+        elif pick == "kick":
+            self.set("walk", 40, errand="kick")
         elif pick == "doze":
             self.go_to_bed()
         elif pick == "think":
@@ -533,6 +548,7 @@ class Pet:
         self.joy *= math.exp(-dt / 120)
         self.sore *= math.exp(-dt * (1 + self.memory.bond) / 300)    # friends forgive faster
         self.tickles = max(0.0, self.tickles - dt / 2)
+        self.full = max(0.0, self.full - dt / 3600)
         if self.mode == "sleep":
             self.energy = min(1.0, self.energy + dt / 600)
         else:
@@ -591,19 +607,156 @@ class Pet:
         else:
             self.set("walk", 90, errand="bed")
 
+    @property
+    def in_bed(self):
+        return self.mode == "sleep" and self.doze == "bed"
+
     def destination(self):
-        if self.errand == "cursor":
+        if self.errand in ("ball", "kick"):
+            return self.ball.x
+        if self.errand == "snack":
+            return self.snack.x
+        if self.errand in ("cursor", "give"):
             x = self.desk.cursor()[0]
             return x + (60 if self.x > x else -60) * self.s      # beside it, not under it
         return self.area[0] + self.memory.favourite() * (self.area[2] - self.area[0])
 
     def arrived(self):
         if self.errand == "bed":
-            return self.set("sleep", doze=True)
+            return self.set("sleep", doze="bed")
+        if self.errand == "give":
+            return self.give()
+        if self.errand == "kick":
+            return self.kick()
+        if self.errand in ("ball", "snack"):
+            return                     # right under it: wait for it to come down
         if self.mood == "bored":
             self.say(BORED, 0.8)
         self.boredom = min(self.boredom, 0.3)      # he tried; leave you be for a while
         self.set("hop", 1.8)
+
+    # -- playing
+
+    REACH = 40                         # how close a toy must be, before scaling
+
+    def toss_in(self, kind):
+        """Drop a new ball or snack next to him."""
+        away = (34 if self.stay else 90) * self.side * self.s
+        toy = Toy(kind, self.x + away, max(self.y - 120 * self.s, self.area[1] + 40 * self.s),
+                  self.s, self.area)
+        setattr(self, kind, toy)
+
+    def kickable(self):
+        return bool(self.ball) and self.ball.resting and self.ball.area == self.area \
+            and not self.support
+
+    def kick(self):
+        self.ball.vx = self.facing * self.rng.uniform(250, 600) * self.s
+        self.ball.vy = -self.rng.uniform(150, 450) * self.s
+        self.boredom = max(0.0, self.boredom - 0.3)
+        self.squash_v = -4
+        self.set("idle", self.rng.uniform(1, 2.5))
+
+    def wanted(self):
+        """The toy he would go after right now, if any."""
+        snack, ball = self.snack, self.ball
+        if snack and snack.holder is None and snack.area == self.area:
+            if snack.bites or self.full < 0.7:
+                return snack
+        if not ball or not ball.thrown:
+            return None
+        no = TOO_FAR if ball.area != self.area else NO_BALL.get(self.mood)
+        if no:
+            ball.thrown = False
+            self.say(no)
+            return None
+        return ball
+
+    def play(self, dt):
+        """Deal with toys. True while that is what he is doing."""
+        if self.mode == "eat":
+            return self.eat(dt)
+        if self.errand == "give" and self.ball:
+            if self.timer <= 0:            # you keep moving; this will have to do
+                self.give()
+            else:
+                self.walk(dt)
+            return True
+        toy = self.wanted()
+        near = toy and abs(toy.x - self.x) <= self.REACH * self.s
+        if toy and self.stay and (self.support or not near):
+            toy.thrown = False
+            toy = None
+        if not toy:
+            if self.errand in ("ball", "snack", "give") or \
+                    self.errand == "kick" and not self.kickable():
+                self.set("idle", 0.5)
+            return False
+        way = 1 if toy.x > self.x else -1
+        if self.support:                   # it is down on the floor, so down he goes
+            self.facing, self.support, self.diving = way, None, True
+            self.vx, self.vy = way * 150 * self.s, -330 * self.s
+            self.set("air")
+        elif near and self.y - toy.y < 34 * self.s:
+            self.facing = way
+            if toy is self.snack:
+                self.set("eat", 2.6)
+            else:
+                self.squash_v = -4
+                self.say(FETCH, 0.35)
+                toy.holder = "clawd"
+                self.set("walk", 15, errand="give")
+                if self.stay or not self.approachable():
+                    self.give()
+        elif not self.stay:                # or else wait for it to come down
+            if self.errand != toy.kind:
+                self.set("walk", 0, errand=toy.kind)
+            self.walk(dt)
+        return True
+
+    def give(self):
+        """Toss the ball back towards you."""
+        x = self.desk.cursor()[0]
+        self.ball.holder, self.ball.thrown = None, False
+        self.ball.vx = (120 if x > self.x else -120) * self.s
+        self.ball.vy = -260 * self.s
+        self.joy = min(1.0, self.joy + 0.35)
+        self.energy = max(0.0, self.energy - 0.01)
+        self.boredom = 0.0
+        self.memory.warm(0.005)
+        self.set("hop", 1.2)
+
+    def eat(self, dt):
+        if not self.snack or self.snack.holder == "you":
+            self.set("idle", 1)            # hey!
+            return False
+        self.snack.holder = "clawd"
+        self.snack.bites += dt / 2.6
+        if self.snack.bites >= 1:
+            self.snack = None
+            self.full += 0.35
+            self.joy = min(1.0, self.joy + 0.25)
+            self.sore = max(0.0, self.sore - 0.4)
+            self.energy = min(1.0, self.energy + 0.15)
+            self.boredom = 0.0
+            self.set("idle", 2)
+            self.say(FULL if self.full >= 0.7 else YUM, 0.7)
+        return True
+
+    def hold(self, dt, cursor):
+        """Move the toys along, and keep whatever he is holding in his hands."""
+        for toy, held in ((self.ball, self.errand == "give"), (self.snack, self.mode == "eat")):
+            if not toy:
+                continue
+            if toy.holder == "clawd" and not held:
+                toy.holder = None          # something more important came up
+                toy.vx = toy.vy = 0.0
+            toy.tick(dt, cursor)
+            if toy.holder == "clawd":
+                toy.area = self.area
+                over_head = toy is self.ball
+                toy.x = self.x + (0 if over_head else 4.5 * self.facing * self.px)
+                toy.y = self.y - (8.4 if over_head else 1.5) * self.px
 
     def remember(self):
         self.memory.energy, self.memory.sore = self.energy, self.sore
@@ -853,6 +1006,9 @@ class Pet:
             self.hidden = self.mode != "drag" and self.desk.fullscreen_app(self.x, self.y - 10)
             if self.grounded():
                 self.area = self.desk.work_area(self.x, self.y - 10)
+            for toy in (self.ball, self.snack):
+                if toy and toy.resting:    # the taskbar or the screen may have changed
+                    toy.area = self.desk.work_area(toy.x, toy.y - 10)
         cursor = self.desk.cursor()
         idle = self.desk.idle_seconds()
         self.save_in -= dt
@@ -870,6 +1026,10 @@ class Pet:
             self.stand()
             if self.grounded():
                 self.live(dt, idle)
+        self.hold(dt, cursor)
+        ball = self.ball
+        if ball and ball.holder != "clawd" and not ball.resting:
+            cursor = ball.x, ball.y - ball.r       # hard to look away from
         self.animate(dt, cursor)
 
     def drag(self, cursor, dt):
@@ -896,7 +1056,7 @@ class Pet:
             self.vx *= -0.45
         if self.vy <= 0:
             return
-        for i, hwnd, r in self.ledges():
+        for i, hwnd, r in () if self.diving else self.ledges():
             if old <= r[1] + 1 and self.y >= r[1] and r[0] < self.x < r[2] \
                     and self.clear_at(i, self.x, r[1]):
                 return self.land(r[1], (hwnd, r))
@@ -906,7 +1066,7 @@ class Pet:
     def land(self, y, support):
         hard = self.vy > 1500 * self.s
         self.squash_v = min(self.vy / self.s / 110, 13)
-        self.y, self.support = y, support
+        self.y, self.support, self.diving = y, support, False
         self.vx = self.vy = 0.0
         self.set("idle", self.rng.uniform(1, 2.5))
         tossed, self.tossed = self.tossed, False
@@ -958,6 +1118,8 @@ class Pet:
                 self.squash_v = -4
                 self.say(RESTED if dozing else BACK, 0 if work else 0.7)
             return
+        if work not in ("waiting", "agents") and self.play(dt):
+            return
         if work and (self.happy <= 0 or work in ("waiting", "agents")):
             room = 135 * self.s
             if work == "agents" and not (self.support or self.stay) and \
@@ -1000,7 +1162,8 @@ class Pet:
     def walk(self, dt):
         r = self.support[1] if self.support else self.area
         m = (30 if self.support else 46) * self.s
-        pace = {"playful": 2.0, "sleepy": 0.7}.get(self.mood, 1)
+        pace = {"ball": 3.2, "snack": 2.0, "give": 1.8}.get(self.errand) or \
+            {"playful": 2.0, "sleepy": 0.7}.get(self.mood, 1)
         if self.errand:
             goal = max(min(self.destination(), r[2] - m), r[0] + m)
             if abs(goal - self.x) <= 6 * self.s:
@@ -1039,6 +1202,10 @@ class Pet:
                 up = 2 + 0.5 * math.sin(self.t * 14 + i * math.pi)
             elif self.happy > 0 and self.mode != "sleep":
                 up = 1.5 + math.sin(self.t * 13)
+            elif self.errand == "give":     # the ball is up there
+                up = 2.4
+            elif self.mode == "eat":
+                up = 0.8 * (math.sin(self.t * 12 + i * math.pi) > 0)
             elif self.mode == "stretch":
                 up = 2.6
             elif self.mode == "hop":
@@ -1073,6 +1240,8 @@ class Pet:
             lx = ly = 0
         elif self.mode == "type":
             lx, ly = math.sin(self.t * 1.6) * 0.6, 0.5
+        elif self.mode == "eat":
+            lx, ly = self.facing, 0.6
         elif self.mode == "think":
             lx, ly = 0.55 * self.facing, -0.9
         elif self.mood == "grumpy" and self.mode in ("idle", "sulk"):
@@ -1094,6 +1263,9 @@ class Pet:
             if self.mode == "sleep":
                 self.bits.append([18, -50, 0.0, "z"])
                 self.bit_timer = 1.5
+            elif self.mode == "eat":
+                self.bits.append([30 * self.facing + self.rng.uniform(-8, 8), -22, 0.0, "crumb"])
+                self.bit_timer = 0.25
             elif self.mode == "sulk":
                 self.bits.append([self.rng.choice((-26, 26)), -60, 0.0, "puff"])
                 self.bit_timer = 2.4
@@ -1138,6 +1310,12 @@ class Pet:
 
         # Held or falling, it swings about its middle rather than its feet.
         lift = 4 if loose else 0
+        if self.in_bed:                    # a cushion, with him sunk into the middle
+            c.place(ox, oy, 1)
+            self.box(c, -7.5, -1.5, 15, 1.5, BED)
+            for x in (-8, 6):
+                self.box(c, x, -2.5, 2, 2.5, BED)
+            self.box(c, -7.5, -0.4, 15, 0.4, BED_EDGE)
         c.place(ox, oy - lift * self.px, 1, rot=self.rot if loose else 0)
         breath = 0.14 * (math.sin(self.t * (1.6 if self.mode == "sleep" else 2.8)) > 0.2)
         sink = min(max(self.droop + self.squash * 6 + breath, -0.7), 2)
@@ -1252,6 +1430,12 @@ class Pet:
                            (y - 45 * age + 110 * age * age) * self.s, max(1, round(2 * self.s)),
                            fade << 24 | 0x6FA8CF)
                 continue
+            if kind == "crumb":
+                fade = int(255 * min(1, max(0, (0.6 - age) * 5)))
+                self.glyph(c, kind, (x + math.copysign(25, x) * age) * self.s,
+                           min(y + 160 * age * age, -3) * self.s, max(1, round(self.s)),
+                           fade << 24 | CRUMB)
+                continue
             fade = int(255 * min(1, age * 5, (2.2 - age) * 1.4))
             x, y = x + math.sin(age * 3) * 4, y - age * 20
             if kind == "z":
@@ -1277,6 +1461,35 @@ class Pet:
 
 # --------------------------------------------------------------- The window
 
+class ToyWindow:
+    """The little window a toy is drawn in. It is kept, hidden, between toys."""
+
+    def __init__(self, app):
+        size = round(SIZE * app.pet.s / 2) * 2
+        self.canvas, self.shown = Canvas(size, size), False
+        self.hwnd = user32.CreateWindowExW(0x08080088, "ClawdToy", "Toy", 0x80000000, 0, 0,
+                                           size, size, None, None,
+                                           kernel32.GetModuleHandleW(None), None)
+        if not self.hwnd:
+            raise C.WinError(C.get_last_error())
+
+    def update(self, toy, visible):
+        if toy and visible:
+            toy.draw(self.canvas)
+            present(self.hwnd, self.canvas, toy.x, toy.y - toy.r + self.canvas.h // 2)
+        if self.shown != bool(toy and visible):
+            self.shown = not self.shown
+            user32.ShowWindow(self.hwnd, 4 if self.shown else 0)
+
+
+def present(hwnd, c, x, y):
+    """Show a canvas on screen, with the middle of its bottom edge at (x, y)."""
+    gdip.GdipFlush(c.g, 1)
+    pos = W.POINT(round(x) - c.w // 2, round(y) - c.h)
+    user32.UpdateLayeredWindow(hwnd, None, C.byref(pos), C.byref(W.SIZE(c.w, c.h)),
+                               c.dc, C.byref(W.POINT(0, 0)), 0, C.byref(BLEND(0, 0, 255, 1)), 2)
+
+
 class App:
     def __init__(self):
         self.desk = Desktop()
@@ -1295,6 +1508,10 @@ class App:
         if not self.hwnd:
             raise C.WinError(C.get_last_error())
         self.desk.own = self.hwnd
+        self.toy_proc = WNDPROC(self.handle_toy)
+        user32.RegisterClassW(C.byref(WNDCLASS(proc=self.toy_proc, instance=inst, name="ClawdToy",
+                                               cursor=user32.LoadCursorW(None, P(32649)))))
+        self.toys = {kind: ToyWindow(self) for kind in ("ball", "snack")}
         self.mouse = None
         self.shown = False
         self.frame = 0
@@ -1311,19 +1528,18 @@ class App:
             self.shown = not self.pet.hidden
             user32.ShowWindow(self.hwnd, 4 if self.shown else 0)
         if self.shown and self.frame % 120 == 0:   # stay above other topmost windows
-            user32.SetWindowPos(self.hwnd, W.HWND(-1), 0, 0, 0, 0, 0x13)
+            for hwnd in [self.hwnd] + [t.hwnd for t in self.toys.values() if t.shown]:
+                user32.SetWindowPos(hwnd, W.HWND(-1), 0, 0, 0, 0, 0x13)
         # Asleep, a third of the frames is plenty.
         if self.shown and (self.pet.mode != "sleep" or self.frame % 3 == 0):
             self.paint()
+        for kind, window in self.toys.items():
+            window.update(getattr(self.pet, kind), self.shown)
 
     def paint(self):
         c, p = self.canvas, self.pet
         p.draw(c)
-        gdip.GdipFlush(c.g, 1)
-        pos = W.POINT(round(p.x) - c.w // 2, round(p.y) - c.h + round(FOOT * p.s))
-        user32.UpdateLayeredWindow(self.hwnd, None, C.byref(pos), C.byref(W.SIZE(c.w, c.h)),
-                                   c.dc, C.byref(W.POINT(0, 0)), 0,
-                                   C.byref(BLEND(0, 0, 255, 1)), 2)
+        present(self.hwnd, c, p.x, p.y + round(FOOT * p.s))
 
     def menu(self):
         p, m = self.pet, user32.CreatePopupMenu()
@@ -1334,6 +1550,9 @@ class App:
         user32.AppendMenuW(m, 8 if p.quiet else 0, P(3), "No talking")
         user32.AppendMenuW(m, 8 if p.sound else 0, P(6), "Sounds")
         user32.AppendMenuW(m, 8 if p.follow else 0, P(5), "Follow Claude Code")
+        user32.AppendMenuW(m, 0x800, None, None)
+        user32.AppendMenuW(m, 8 if p.ball else 0, P(7), "Play ball")
+        user32.AppendMenuW(m, 1 if p.snack else 0, P(8), "Give him a snack")
         user32.AppendMenuW(m, 0x800, None, None)
         user32.AppendMenuW(m, 0, P(4), "Bye for now")
         x, y = self.desk.cursor()
@@ -1353,6 +1572,13 @@ class App:
             p.sound = not p.sound
         elif pick == 5:
             p.follow = not p.follow
+        elif pick == 7:
+            if p.ball:
+                p.ball = None
+            else:
+                p.toss_in("ball")
+        elif pick == 8:
+            p.toss_in("snack")
         elif pick == 4:
             user32.DestroyWindow(self.hwnd)
 
@@ -1365,6 +1591,30 @@ class App:
                 return
             if isinstance(note, dict):
                 self.pet.hear(note)
+
+    def handle_toy(self, hwnd, msg, wp, lp):
+        try:
+            # Messages also arrive while the windows are being made.
+            toy = next((getattr(self.pet, kind) for kind, window in
+                        getattr(self, "toys", {}).items() if window.hwnd == hwnd), None)
+            if msg == 0x201 and toy:               # left button down
+                user32.SetCapture(hwnd)
+                toy.press(*self.desk.cursor())
+                return 0
+            if msg in (0x202, 0x215):              # left button up, or capture lost
+                if toy:
+                    toy.release(self.desk.work_area(*self.desk.cursor()))
+                if msg == 0x202:
+                    user32.ReleaseCapture()
+                return 0
+            if msg == 0x205:                       # right button up
+                self.menu()
+                return 0
+            if msg == 0x21:                        # never activate on click
+                return 3
+        except Exception:
+            crash()
+        return user32.DefWindowProcW(hwnd, msg, wp, lp)
 
     def handle(self, hwnd, msg, wp, lp):
         try:
