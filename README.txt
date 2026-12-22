@@ -45,3 +45,4 @@ Remove
       py install.py remove
 
 An unofficial fan project. Clawd and Claude belong to Anthropic.
+The code is under the MIT License; see LICENSE.
