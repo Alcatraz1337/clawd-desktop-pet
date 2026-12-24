@@ -11,7 +11,8 @@ while a session works, waves when one needs you, and cheers when one finishes.
 Every subagent shows up as a mini Clawd, and the more there are, the busier he gets.
 
 He has moods, which come from how he is treated and how his day is going, and he
-remembers you between runs (see clawd_memory.py). He also has toys (clawd_toys.py).
+remembers you between runs (see clawd_memory.py). He also has toys (clawd_toys.py),
+and knows what time of day and year it is (clawd_calendar.py).
 """
 import array
 import ctypes as C
@@ -24,8 +25,8 @@ import sys
 import time
 import traceback
 from ctypes import wintypes as W
-from datetime import datetime
 
+import clawd_calendar as calendar
 from clawd_memory import Memory
 from clawd_toys import SIZE, Toy
 
@@ -157,6 +158,7 @@ for _name, *_args in [
 # ------------------------------------------------------------------- Drawing
 
 CLAY, EYE, INK = 0xFFD97757, 0xFF000000, 0xFF33251F
+CONFETTI = (0xE0607E, 0xDDB15C, 0x5B8DB8, 0x7E9A57)
 CREAM, LINE = 0xFFFAF9F5, 0xFFE0D9CB
 LID, LID_EDGE = 0xFF8E9AA3, 0xFF6C7881
 BED, BED_EDGE, CRUMB = 0xFF7F9FB8, 0xFF64839C, 0xC98F3C
@@ -437,6 +439,9 @@ LEGS, EYES = (-4, -2, 1, 3), (-3, 2)
 GLYPHS = {
     "heart": (".#.#.", "#####", "#####", ".###.", "..#.."),
     "drop": (".#.", "###", "###"),
+    "flake": (".#.", "###", ".#."),
+    "confetti": ("##", "##"),
+    "bat": ("#...#", "##.##", ".###.", "..#.."),
     "crumb": ("##", "##"),
     "puff": (".##..", "####.", "#####"),
     "note": (".##", ".#.", ".#.", "##.", "##."),
@@ -460,6 +465,10 @@ class Pet:
         self.errand = None
         self.ball = self.snack = None
         self.full = 0.0               # how many snacks he has had lately, more or less
+        self.outfit, self.part = [], calendar.part(self.memory.clock().hour)
+        self.festive = 0.0            # seconds of snow, confetti or bats still to come
+        self.flurry = rng.uniform(1200, 2400)
+        self.effect_timer = 0.0
         self.diving = False           # jumping down past any windows, to the floor
         self.doze = self.tossed = self.placed = False
         self.tickles = 0.0            # recent pats
@@ -507,7 +516,10 @@ class Pet:
         self.mode, self.timer, self.errand, self.doze = mode, seconds, errand, doze
 
     def choose(self):
-        odds = {k: v for k, v in WEIGHTS[self.mood].items()
+        likes = dict(WEIGHTS[self.mood])
+        if self.mood == "content":
+            likes.update(calendar.HABITS.get(self.part, {}))
+        odds = {k: v for k, v in likes.items()
                 if not (self.stay and k in ROAMING) and (k != "kick" or self.kickable())}
         pick = self.rng.choices(list(odds), list(odds.values()))[0]
         if pick == "come" and not self.approachable():
@@ -635,6 +647,21 @@ class Pet:
         self.boredom = min(self.boredom, 0.3)      # he tried; leave you be for a while
         self.set("hop", 1.8)
 
+    def notice_time(self):
+        """Remark on the morning, lunch, evening or night, once, when there is a quiet moment."""
+        part = calendar.part(self.memory.clock().hour)
+        if part == self.part or self.words_left > 0 or not self.grounded() or \
+                self.mode == "sleep" or self.work() in ("waiting", "agents"):
+            return
+        self.part = part
+        if part in calendar.ROUTINE:
+            self.say(calendar.ROUTINE[part])
+
+    @property
+    def tall(self):
+        """How far his hat sticks up, before scaling, so that nothing is drawn through it."""
+        return 3 * self.px / self.s if any(w in calendar.TALL for w in self.outfit) else 0
+
     # -- playing
 
     REACH = 40                         # how close a toy must be, before scaling
@@ -756,7 +783,7 @@ class Pet:
                 toy.area = self.area
                 over_head = toy is self.ball
                 toy.x = self.x + (0 if over_head else 4.5 * self.facing * self.px)
-                toy.y = self.y - (8.4 if over_head else 1.5) * self.px
+                toy.y = self.y - (8.4 * self.px + self.tall * self.s if over_head else 1.5 * self.px)
 
     def remember(self):
         self.memory.energy, self.memory.sore = self.energy, self.sore
@@ -764,9 +791,13 @@ class Pet:
 
     def greet(self):
         m, kind = self.memory, self.memory.arrive()
+        name = calendar.occasion(m.last_day, m.met)
         weeks = {7: "a whole week", 30: "a month", 100: "a hundred days", 365: "a year"}
         if kind == "first":
             self.say(HELLO)
+        elif name and m.celebrate():
+            self.say(calendar.LINES[name])
+            self.festive = 25.0
         elif kind == "again":
             self.say(AGAIN)
         elif kind == "missed":
@@ -975,9 +1006,9 @@ class Pet:
                 x, y = (62 + 40 * i) * self.side, -8 * max(0, math.sin(self.t * 7 - i * 1.1))
             elif level == 4:                # juggled
                 a = self.t * 3.2 + i * math.tau / 4
-                x, y, rot = 48 * math.cos(a), -106 + 36 * math.sin(a), math.degrees(a) % 360
+                x, y, rot = 48 * math.cos(a), -106 - self.tall + 36 * math.sin(a), math.degrees(a) % 360
             elif level == 5:                # a tower that sways more the higher it gets
-                x, y = math.sin(self.t * 1.9) * (i + 1) ** 2 * 0.9, -56 - 22 * i
+                x, y = math.sin(self.t * 1.9) * (i + 1) ** 2 * 0.9, -56 - self.tall - 22 * i
             else:                           # rings around him
                 a = self.t * 2.3 + i * math.tau / n
                 x, y, back = 116 * math.cos(a), -6 + 6 * math.sin(a), math.sin(a) < 0
@@ -1003,6 +1034,8 @@ class Pet:
         if self.scan <= 0:
             self.scan = 0.2
             self.wins = self.desk.windows()
+            self.outfit = calendar.outfit(self.memory.clock(), self.memory.met,
+                                          self.mode == "sleep") if self.memory.dress else []
             self.hidden = self.mode != "drag" and self.desk.fullscreen_app(self.x, self.y - 10)
             if self.grounded():
                 self.area = self.desk.work_area(self.x, self.y - 10)
@@ -1016,6 +1049,9 @@ class Pet:
             self.save_in = 60.0
             if self.greeted and idle < 60 and self.memory.new_day():
                 self.greet()          # he was up all night, or you left him running
+                self.part = calendar.part(self.memory.clock().hour)
+            elif self.greeted and idle < 60:
+                self.notice_time()
             self.remember()
 
         if self.grab:
@@ -1138,6 +1174,10 @@ class Pet:
             self.words_left = 0
             return self.set("sleep")
 
+        self.flurry -= dt
+        if self.flurry <= 0:
+            self.flurry = self.rng.uniform(1200, 2400)
+            self.festive = 15.0
         self.zoomies -= dt
         if self.zoomies <= 0:             # a burst of energy, for no reason at all
             self.zoomies = self.rng.uniform(900, 2400)
@@ -1146,8 +1186,10 @@ class Pet:
         self.chat -= dt
         if self.chat <= 0:
             self.chat = self.rng.uniform(150, 420)
-            late = datetime.now().hour < 5 or datetime.now().hour >= 23
-            self.say(LATE if late and self.rng.random() < 0.5 else MUSINGS)
+            now = self.memory.clock()
+            late = calendar.part(now.hour) == "night"
+            self.say(LATE if late and self.rng.random() < 0.5 else
+                     MUSINGS + calendar.SEASONS[calendar.season(now)])
 
         if self.mode == "walk":
             self.walk(dt)
@@ -1279,9 +1321,21 @@ class Pet:
                 way = self.rng.choice((-1, 1))
                 self.bits.append([way * 24, -52, 0.0, "drop"])
                 self.bit_timer = 0.9 if level == 5 else 0.28
+        self.festive -= dt
+        self.effect_timer -= dt
+        if self.festive > 0 and self.effect_timer <= 0:
+            kind = calendar.effect(self.memory.clock(), self.memory.met)
+            if kind:
+                x, y = self.rng.uniform(-130, 130), -200
+                if kind == "confetti":
+                    x, y = self.rng.uniform(-30, 30), -70
+                elif kind == "bat":
+                    x, y = self.rng.uniform(-90, 90), -50
+                self.bits.append([x, y, 0.0, kind])
+            self.effect_timer = {"flake": 0.22, "confetti": 0.09}.get(kind, 0.6)
         for b in self.bits:
             b[2] += dt
-        self.bits = [b for b in self.bits if b[2] < 2.2]
+        self.bits = [b for b in self.bits if b[2] < (4 if b[3] == "flake" else 2.2)]
 
     # -- looks
 
@@ -1331,6 +1385,9 @@ class Pet:
         for i, x in enumerate((-6, 3)):
             self.box(c, x, top + 2 - self.arms[i], 3, 2, CLAY)
         self.draw_eyes(c, top)
+        for name in self.outfit:
+            for x, y, w, h, color in calendar.CLOTHES[name]:
+                self.box(c, x, top + y, w, h, color)
         if level == 3:                                      # the baton
             i = 1 if self.side > 0 else 0
             self.box(c, 5.6 * self.side - 0.2, top - 1.2 - self.arms[i], 0.4, 3.4, 0xFFC98F3C)
@@ -1339,7 +1396,7 @@ class Pet:
             self.box(c, -3.25, floor - 0.5, 6.5, 0.5, LID_EDGE)
             self.box(c, -0.5, floor - 2.4, 1, 1, CREAM)
 
-        c.place(ox, oy, 1)
+        c.place(ox, oy - round(self.tall * self.s), 1)
         if self.mode == "think":
             for i in range(int(self.t * 2.5) % 4):
                 self.box(c, -1.75 + i * 1.5, -10, 0.6, 0.6, CLAY)
@@ -1355,7 +1412,8 @@ class Pet:
             label = f"x{len(self.agents)}"
             c.place(ox, oy, self.s)
             w, h = c.measure(label, 14, 100)
-            c.round_rect(-w / 2 - 6, -76 - h, w + 12, h + 4, 8, CREAM, LINE, 1.2)
+            h += self.tall
+            c.round_rect(-w / 2 - 6, -76 - h, w + 12, h + 4 - self.tall, 8, CREAM, LINE, 1.2)
             c.text(label, -w / 2, -74 - h, w + 4, h + 4, 14, INK)
         if self.words_left > 0:
             c.place(ox, oy, self.s)
@@ -1430,6 +1488,24 @@ class Pet:
                            (y - 45 * age + 110 * age * age) * self.s, max(1, round(2 * self.s)),
                            fade << 24 | 0x6FA8CF)
                 continue
+            if kind == "flake":
+                fade = int(235 * min(1, age * 3, 4 - age))
+                self.glyph(c, kind, (x + math.sin(age * 2 + x) * 9) * self.s,
+                           min(y + 48 * age, -4) * self.s, max(1, round(1.5 * self.s)),
+                           fade << 24 | 0xA9CBE6)
+                continue
+            if kind == "confetti":
+                fade = int(255 * min(1, (2.2 - age) * 2))
+                self.glyph(c, kind, x * (1 + age * 1.8) * self.s,
+                           min(y - 130 * age + 150 * age * age, -4) * self.s,
+                           max(1, round(2 * self.s)),
+                           fade << 24 | CONFETTI[int(abs(x) * 7) % len(CONFETTI)])
+                continue
+            if kind == "bat":
+                fade = int(255 * min(1, age * 5, (2.2 - age) * 1.4))
+                self.glyph(c, kind, (x + math.sin(age * 5 + x) * 14) * self.s, (y - 70 * age) * self.s,
+                           max(1, round(2 * self.s)), fade << 24 | INK & 0xFFFFFF)
+                continue
             if kind == "crumb":
                 fade = int(255 * min(1, max(0, (0.6 - age) * 5)))
                 self.glyph(c, kind, (x + math.copysign(25, x) * age) * self.s,
@@ -1446,7 +1522,7 @@ class Pet:
 
     def draw_bubble(self, c):
         w, h = c.measure(self.words, 13, 215)
-        bw, bh, bottom = w + 18, h + 12, -76
+        bw, bh, bottom = w + 18, h + 12, -76 - self.tall
         # Slide sideways to stay on the screen.
         reach = VIEW_W / 2 - 4
         lo = max(-reach, (self.area[0] - self.x) / self.s + 4)
@@ -1549,6 +1625,7 @@ class App:
         user32.AppendMenuW(m, 8 if p.stay else 0, P(2), "Stay put")
         user32.AppendMenuW(m, 8 if p.quiet else 0, P(3), "No talking")
         user32.AppendMenuW(m, 8 if p.sound else 0, P(6), "Sounds")
+        user32.AppendMenuW(m, 8 if p.memory.dress else 0, P(9), "Dress up")
         user32.AppendMenuW(m, 8 if p.follow else 0, P(5), "Follow Claude Code")
         user32.AppendMenuW(m, 0x800, None, None)
         user32.AppendMenuW(m, 8 if p.ball else 0, P(7), "Play ball")
@@ -1577,6 +1654,8 @@ class App:
                 p.ball = None
             else:
                 p.toss_in("ball")
+        elif pick == 9:
+            p.memory.dress = not p.memory.dress
         elif pick == 8:
             p.toss_in("snack")
         elif pick == 4:

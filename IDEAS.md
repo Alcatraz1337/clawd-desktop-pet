@@ -7,7 +7,7 @@
    building something small over an afternoon.
 3. **Things to play with** (done). A ball to throw for him, snacks, and a bed at the spot
    where he likes to nap.
-4. **A sense of the world.** Morning and night routines, a scarf in winter, small
+4. **A sense of the world** (done). Morning and night routines, a scarf in winter, small
    surprises on special days.
 5. **Richer Claude Code reactions.** Tired during marathon sessions, proud after a hard
    one, mini Clawds with their own personalities.
