@@ -513,8 +513,7 @@ class Pet:
         self.zoomies = rng.uniform(900, 2400)
         self.save_in = 60.0
         self.px = max(2, round(PIXEL * scale))
-        cx, cy = desktop.cursor()
-        self.area = desktop.work_area(cx, cy)
+        self.area = desktop.work_area(*self.memory.home or desktop.cursor())
         self.x = (self.area[0] + self.area[2]) / 2
         self.y = self.area[1] + 60 * scale
         self.vx = self.vy = 0.0
@@ -1010,6 +1009,8 @@ class Pet:
                 toy.y = self.y - (8.4 * self.px + self.tall * self.s if over_head else 1.5 * self.px)
 
     def remember(self):
+        if self.grounded():
+            self.memory.home = [self.x, self.y - 10]
         self.memory.energy, self.memory.sore = self.energy, self.sore
         self.memory.save()
 

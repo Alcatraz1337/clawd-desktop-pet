@@ -94,6 +94,7 @@ class TwoScreens(unittest.TestCase):
 
     def pet(self, memory, x):
         """A pet dropped onto one of two screens, whichever has the cursor when he starts."""
+        memory.home = None
         desk = FakeDesktop()
         desk.at = (x, 900)
         desk.work_area = lambda x, y: self.LEFT if x < 1920 else self.RIGHT
@@ -101,6 +102,16 @@ class TwoScreens(unittest.TestCase):
         run(pet, 3)
         pet.next_piece = 0
         return pet
+
+    def test_starts_on_the_screen_he_was_last_on_not_where_the_cursor_is(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "m.json")
+            pet = self.pet(Memory(path, Clock()), 2900)
+            pet.remember()
+            pet.desk.at = (900, 900)
+            again = claude_pet.Pet(pet.desk, 1.0, random.Random(1), Memory(path, Clock()))
+            run(again, 3)
+            self.assertEqual(again.area, self.RIGHT)
 
     def test_building_is_where_he_left_it_whichever_screen_he_starts_on(self):
         with tempfile.TemporaryDirectory() as folder:
