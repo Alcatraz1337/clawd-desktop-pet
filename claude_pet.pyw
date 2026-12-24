@@ -572,8 +572,8 @@ class Pet:
             self.rng.choices(list(odds), list(odds.values()))[0]
         if pick in travel and not ready[pick]():
             if pick == "build":
-                self.dive(self.side)
-            elif not self.leap(fishing=pick == "fish"):
+                return self.go_and_build()
+            if not self.leap(fishing=pick == "fish"):
                 return self.set("idle", 1)
             self.wish = pick
             return
@@ -597,9 +597,7 @@ class Pet:
         elif pick == "fish":
             self.set("walk", 60, errand="fish")
         elif pick == "build":
-            if self.finished():
-                self.begin_project()
-            self.set("walk", 90, errand="build")
+            self.go_and_build()
         elif pick == "doze":
             self.go_to_bed()
         elif pick == "think":
@@ -779,16 +777,51 @@ class Pet:
     def can_build(self):
         m = self.memory
         return m.build and self.next_piece <= 0 \
-            and (self.finished() or self.site_area == self.area) \
             and not (self.plan() and self.finished() and m.built_on == m.clock().date())
 
     def begin_project(self):
-        m, bed = self.memory, self.memory.favourite()
+        m = self.memory
         m.project = self.rng.choice([name for name in PLANS if name != m.project])
-        m.pieces, m.built_on, self.site_area = 0, None, self.area
+        m.pieces, m.built_on = 0, None
+        self.choose_site()
+
+    def choose_site(self):
+        """Build here, on the screen he is on."""
+        m, bed = self.memory, self.memory.favourite()
+        self.site_area = self.area
+        m.screen = [self.x, self.area[3] - 10]
         m.where = min(max(self.spot(), 0.1), 0.9)
         if bed is not None and abs(m.where - bed) < 0.08:     # leave room for his bed
             m.where = bed + (0.08 if bed < 0.5 else -0.08)
+
+    def go_and_build(self):
+        if self.support:
+            self.dive(self.side)
+            self.wish = "build"
+            return
+        if self.finished():
+            self.begin_project()
+        elif self.site_area != self.area:      # he cannot walk there, so he takes it along
+            self.choose_site()
+        self.survey()
+        self.set("walk", 90, errand="build")
+
+    def keep_building(self, dt):
+        """While Claude works, he may add a piece too. True while he is at it."""
+        if self.mode == "build":
+            if self.timer <= 0:
+                self.add_piece()
+        elif self.errand == "build":
+            self.walk(dt)
+        elif self.can_build() and not self.stay:
+            self.go_and_build()
+        else:
+            return False
+        return True
+
+    def covered(self, thing):
+        """Is there a full-screen app on the screen this toy or building is on?"""
+        return self.desk.fullscreen_app(thing.x, thing.y - 10)
 
     def site_x(self):
         a = self.site_area or self.area
@@ -797,8 +830,11 @@ class Pet:
     def survey(self):
         """Keep what he is building where it belongs, or out of sight."""
         m = self.memory
-        self.site_area = self.desk.work_area(self.site_x(), self.site_area[3] - 10) \
-            if self.site_area else self.area
+        if not self.site_area and not m.screen:
+            self.site_area = self.area
+        else:                              # looked up again, as screens and taskbars change
+            x, y = m.screen or (self.site_x(), self.site_area[3] - 10)
+            self.site_area = self.desk.work_area(x, y)
         if not m.build or not m.pieces or not self.plan():
             self.site = None
             return
@@ -1362,6 +1398,8 @@ class Pet:
             return self.tumble(dt)
         if work not in ("waiting", "agents") and self.play(dt):
             return
+        if work in ("tool", "busy") and self.keep_building(dt):
+            return
         if work and (self.happy <= 0 or work in ("waiting", "agents")):
             room = 135 * self.s
             if work == "agents" and not (self.support or self.stay) and \
@@ -1896,8 +1934,13 @@ class App:
         if self.shown and (self.pet.mode != "sleep" or self.frame % 3 == 0):
             self.paint()
         for kind, window in self.toys.items():
-            window.update(getattr(self.pet, kind), self.shown)
-        self.site.update(self.pet.site, self.shown)
+            self.show(window, getattr(self.pet, kind))
+        self.show(self.site, self.pet.site)
+
+    def show(self, window, thing):
+        if thing and self.frame % 12 == 0 or not hasattr(window, "covered"):
+            window.covered = bool(thing) and self.pet.covered(thing)
+        window.update(thing, self.shown and not window.covered)
 
     def paint(self):
         c, p = self.canvas, self.pet

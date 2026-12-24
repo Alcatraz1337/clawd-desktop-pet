@@ -47,7 +47,13 @@ class Memory:
         self.build = raw.get("build") is not False         # may he build things?
         self.project = raw["project"] if isinstance(raw.get("project"), str) else None
         self.pieces = get("pieces", 0, 100)                # of the project, so far
-        self.where = get("where", 0.5)                     # along the floor
+        self.where = get("where", 0.5)                     # along the floor...
+        at = raw.get("screen")                             # ...of the screen this point is on
+        if isinstance(at, list) and len(at) == 2:
+            at = [number(v, None, -10**5, 10**5) for v in at]
+            self.screen = None if None in at else at
+        else:
+            self.screen = None
         self.built_on = day(raw.get("built_on"))           # the day it was finished
         self.caught = get("caught", 0, 10**9)              # fish
         self.energy, self.sore = get("energy", 1.0), get("sore", 0.0)
@@ -75,7 +81,7 @@ class Memory:
         raw = {name: getattr(self, name) for name in (
             "days", "pats", "throws", "finished", "finished_before", "bond", "energy",
             "sore", "spots", "dress", "build", "project",
-            "pieces", "where", "caught")}
+            "pieces", "where", "screen", "caught")}
         raw["met"] = self.met and self.met.isoformat()
         raw["last_day"] = self.last_day and self.last_day.isoformat()
         raw["celebrated"] = self.celebrated and self.celebrated.isoformat()

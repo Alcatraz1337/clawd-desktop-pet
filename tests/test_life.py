@@ -1,11 +1,12 @@
 """Run with: python -m unittest discover tests"""
 import os
+import random
 import tempfile
 import unittest
 from datetime import datetime, timedelta
 
 from clawd_projects import PLANS, Site
-from test_mood import Clock, Memory, claude_pet, make_pet, run, throw
+from test_mood import Clock, FakeDesktop, Memory, claude_pet, make_pet, run, throw
 from test_toys import fling
 
 WINDOW = (7, (500, 400, 1500, 900))
@@ -86,6 +87,97 @@ class GettingAround(unittest.TestCase):
         pet.stay = True
         run(pet, 1800)
         self.assertEqual((pet.x, pet.y), (700, 2512))
+
+
+class TwoScreens(unittest.TestCase):
+    LEFT, RIGHT = (0, 0, 1920, 1040), (1920, 0, 3840, 1040)
+
+    def pet(self, memory, x):
+        """A pet dropped onto one of two screens, whichever has the cursor when he starts."""
+        desk = FakeDesktop()
+        desk.at = (x, 900)
+        desk.work_area = lambda x, y: self.LEFT if x < 1920 else self.RIGHT
+        pet = claude_pet.Pet(desk, 1.0, random.Random(1), memory)
+        run(pet, 3)
+        pet.next_piece = 0
+        return pet
+
+    def test_building_is_where_he_left_it_whichever_screen_he_starts_on(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "m.json")
+            pet = self.pet(Memory(path, Clock()), 2900)
+            self.assertTrue(run(pet, 300, lambda: pet.memory.pieces == 1))
+            run(pet, 1)
+            pet.remember()
+            again = self.pet(Memory(path, Clock()), 900)
+            self.assertAlmostEqual(again.site.x, pet.site.x, delta=1)
+
+    def test_takes_it_along_when_he_ends_up_on_another_screen(self):
+        memory = Memory(None, Clock())
+        pet = self.pet(memory, 2900)
+        run(pet, 300, lambda: memory.pieces == 1)
+        name = memory.project
+        pet = self.pet(memory, 900)
+        self.assertTrue(run(pet, 300, lambda: memory.pieces == 2))
+        run(pet, 1)
+        self.assertEqual(memory.project, name)
+        self.assertLess(pet.site.x, 1920)
+
+    def test_memory_from_before_this_was_saved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "m.json")
+            with open(path, "w") as f:
+                f.write('{"project": "rocket", "pieces": 2, "where": 0.1088}')
+            pet = self.pet(Memory(path, Clock()), 2900)
+            self.assertTrue(run(pet, 300, lambda: pet.memory.pieces == 3))
+
+    def test_nothing_of_his_is_shown_over_a_full_screen_app_on_another_screen(self):
+        memory = Memory(None, Clock())
+        pet = self.pet(memory, 2900)
+        pet.toss_in("ball")
+        run(pet, 300, lambda: memory.pieces == 1)
+        pet.x, pet.ball.x, pet.ball.area = 900, 900, self.LEFT
+        pet.desk.fullscreen_app = lambda x, y: x >= 1920
+        run(pet, 0.5)
+        self.assertEqual((pet.hidden, pet.covered(pet.ball), pet.covered(pet.site)),
+                         (False, False, True))
+
+
+class BuildingWhileClaudeWorks(unittest.TestCase):
+    def working(self, **moods):
+        pet = ready_to_build()
+        for name, value in moods.items():
+            setattr(pet, name, value)
+        return pet
+
+    def carry_on(self, pet, until, seconds=120):
+        def note():
+            pet.hear({"event": "PreToolUse", "session": "a"})
+            return until()
+        return run(pet, seconds, note)
+
+    def test_builds_when_a_piece_is_due_then_goes_back_to_typing(self):
+        for moods in ({}, {"energy": 0.1}):
+            pet = self.working(**moods)
+            self.assertTrue(self.carry_on(pet, lambda: pet.memory.pieces == 1), moods)
+            self.assertTrue(self.carry_on(pet, lambda: pet.mode == "type"))
+
+    def test_comes_down_from_a_window_to_do_it(self):
+        pet = perched()
+        pet.next_piece = 0
+        self.assertTrue(self.carry_on(pet, lambda: pet.memory.pieces == 1))
+
+    def test_stops_at_once_when_claude_needs_you(self):
+        pet = self.working()
+        self.assertTrue(self.carry_on(pet, lambda: pet.mode == "build"))
+        pet.hear({"event": "Notification", "session": "a"})
+        run(pet, 0.2)
+        self.assertEqual((pet.mode, pet.memory.pieces), ("alert", 0))
+
+    def test_not_when_told_to_stay_put(self):
+        pet = self.working(stay=True)
+        x = pet.x
+        self.assertFalse(self.carry_on(pet, lambda: pet.memory.pieces or pet.x != x))
 
 
 class Tripping(unittest.TestCase):
