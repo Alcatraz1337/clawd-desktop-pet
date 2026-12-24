@@ -160,7 +160,7 @@ for _name, *_args in [
 
 CLAY, EYE, INK = 0xFFD97757, 0xFF000000, 0xFF33251F
 CONFETTI = (0xE0607E, 0xDDB15C, 0x5B8DB8, 0x7E9A57)
-CREAM, LINE = 0xFFFAF9F5, 0xFFE0D9CB
+CREAM, LINE, WHITE = 0xFFFAF9F5, 0xFFE0D9CB, 0xFFFFFFFF
 LID, LID_EDGE = 0xFF8E9AA3, 0xFF6C7881
 BED, BED_EDGE, CRUMB = 0xFF7F9FB8, 0xFF64839C, 0xC98F3C
 HEART, SNOOZE, TUNE = 0xE0607E, 0x8A7F78, 0x7F9FB8
@@ -408,6 +408,20 @@ CREW = {1: ["Oh, a helper! Hello, you."], 2: ["Two of you. I can manage two."],
         3: ["And a-one, a-two, a-three..."], 4: ["Four! Good thing I can juggle."],
         5: ["Nobody. Move."], 6: ["How many of you ARE there?!"]}
 MINI_COLORS = [0xFFE9A583, 0xFF7F9FB8, 0xFFDDB15C, 0xFF93A96E, 0xFFB98AAE, 0xFFC4633F]
+PROUD = ["We did it{where}! {n} minutes, {k} steps.", "{k} steps and {n} minutes{where}. Worth it.",
+         "Look at that{where}! That was a hard one."]
+RECORD = ["Our longest yet{where}: {n} minutes! And we did it."]
+MARATHON = {10: ["This is a big one.", "Settling in. I've put the kettle on."],
+            30: ["Half an hour on this one. More tea?", "Still going. So am I."],
+            60: ["A whole hour. I'm on my third cup.", "One hour. Stretch your legs, I've got four."],
+            120: ["Two hours. This one's going in my memoirs."]}
+STUCK = {3: ["Right. Headband on.", "Third time lucky."], 6: ["It's not us. It's the computer.", "Deep breath."]}
+UNSTUCK = ["There it is!", "Ha! Got it.", "Never doubted it."]
+# One for each of MINI_COLORS, so you can get to know them.
+TRAITS = ["eager", "sleepy", "show-off", "bookish", "shy", "clumsy"]
+MEET = {"eager": ["This one's keen."], "sleepy": ["Don't wake the blue one."],
+        "show-off": ["Oh no, it's the show-off."], "bookish": ["The green one's read the manual."],
+        "shy": ["Be gentle, this one's shy."], "clumsy": ["Mind the cables, Red."]}
 STARTED = ["On it.", "Let's have a look.", "Right, where were we?"]
 BACK = ["Oh, you're back!", "Welcome back. I dozed off."]
 RESTED = ["Mm. Much better.", "Five more min... no, I'm up."]
@@ -452,6 +466,7 @@ WEIGHTS = {
     "sleepy": {"stretch": 30, "doze": 45, "idle": 25},
     "grumpy": {"walk": 15, "sulk": 65, "idle": 20},
 }
+WORKING = ("type", "think", "read", "spy", "sip")      # what he does while Claude works
 RESTS = {"fish": (480, 900), "peek": (200, 420)}      # seconds before he does it again
 ROAMING = ("walk", "leap", "come", "kick", "fish", "build")
 TOY_ERRANDS = ("ball", "snack", "give", "kick")
@@ -470,6 +485,7 @@ GLYPHS = {
     "flake": (".#.", "###", ".#."),
     "confetti": ("##", "##"),
     "bat": ("#...#", "##.##", ".###.", "..#.."),
+    "steam": (".#", "#.", ".#"),
     "crumb": ("##", "##"),
     "puff": (".##..", "####.", "#####"),
     "note": (".##", ".#.", ".#.", "##.", "##."),
@@ -478,6 +494,21 @@ GLYPHS = {
 # Size of the pet's window, and how much of it is below his feet, before scaling. That
 # part is for his fishing line.
 VIEW_W, VIEW_H, FOOT = 340, 380, 112
+
+
+def craft(tool):
+    """What he does while Claude uses a tool: "read", "spy" (look far away) or "type"."""
+    tool = str(tool or "").lower()
+    if tool in ("read", "grep", "glob", "notebookread", "ls", "lsp"):
+        return "read"
+    if tool.startswith("web") or tool.startswith("mcp__") and \
+            any(word in tool for word in ("search", "fetch", "browser", "chrome", "crawl")):
+        return "spy"
+    return "type"
+
+
+def trait(mini):
+    return TRAITS[MINI_COLORS.index(mini["color"])]
 
 
 def approach(value, target, rate, dt):
@@ -539,6 +570,10 @@ class Pet:
         self.retired = set()          # finished ones, in case a late note arrives
         self.minis = []               # what is drawn for them
         self.level = self.greeted_level = 0
+        self.jobs = {}                # turns under way: session -> what it has taken so far
+        self.craft = "type"           # how he joins in with the tool in use
+        self.craft_until = 0.0        # most steps are over too fast to see, so he lingers
+        self.next_sip = 0.0
         self.level_since = 0.0
         self.sessions = {}            # Claude Code sessions: id -> [state, folder, when]
 
@@ -885,6 +920,11 @@ class Pet:
         """How far his hat sticks up, before scaling, so that nothing is drawn through it."""
         return 3 * self.px / self.s if any(w in calendar.TALL for w in self.outfit) else 0
 
+    @property
+    def headroom(self):
+        """How far above his head his words must be, before scaling."""
+        return self.tall + (5.5 * self.px / self.s if self.mode == "proud" else 0)
+
     # -- playing
 
     REACH = 40                         # how close a toy must be, before scaling
@@ -1056,8 +1096,7 @@ class Pet:
                     or fishing and self.pier(r) is None:
                 continue
             x = min(max(self.x + self.rng.uniform(-150, 150) * self.s, lo), hi)
-            if abs(x - self.x) < 650 * self.s and self.y - r[1] < 1000 * self.s \
-                    and self.clear_at(i, x, r[1]):
+            if abs(x - self.x) < 650 * self.s and self.clear_at(i, x, r[1]):
                 spots.append((x, r[1]))
         return spots
 
@@ -1152,6 +1191,7 @@ class Pet:
             self.agents = {k: a for k, a in self.agents.items() if a[0] != sid}
         if event in ("SessionEnd", "Interrupt"):
             self.sessions.pop(sid, None)
+            self.jobs.pop(sid, None)
             return
         if event == "SubagentStop":
             self.agents.pop(agent, None)
@@ -1159,6 +1199,8 @@ class Pet:
             return
         if event == "SubagentStart":
             self.retired.discard(agent)
+        if event == "UserPromptSubmit" or sid not in self.jobs and event == "PreToolUse":
+            self.jobs[sid] = {"since": self.t, "steps": 0, "fails": 0, "streak": 0, "told": 0}
         if agent and agent not in self.retired:
             self.agents[agent] = [sid, self.t]
         if event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
@@ -1174,6 +1216,9 @@ class Pet:
         if event == "PreToolUse" and note.get("tool") in ("AskUserQuestion", "ExitPlanMode"):
             new = "waiting"
         self.sessions[sid] = [new, folder, self.t]
+        remark = self.keep_score(event, sid, note.get("tool"))
+        over = event == "StopFailure" or event == "Stop" and not note.get("more")
+        job = self.jobs.pop(sid, None) if over else None
         if event == "Stop" and not note.get("more"):
             self.memory.finish()
             self.joy = min(1.0, self.joy + 0.2)
@@ -1193,9 +1238,65 @@ class Pet:
         elif event == "UserPromptSubmit":
             self.say(STARTED, 0.5)
         elif event == "StopFailure":
+            self.set("sulk", 5)
             self.say([f"Hm, something went wrong{where}."])
         elif event == "Stop" and not note.get("more"):
-            self.cheer([f"All done{where}!"], 1)
+            self.finish(job, where)
+        elif remark:
+            self.say(remark)
+
+    def keep_score(self, event, sid, tool):
+        """Note how a turn is going. Returns something to say about it, or None."""
+        job = self.jobs.get(sid)
+        if not job:
+            return None
+        if event == "PreToolUse":
+            job["steps"] += 1
+            self.craft, self.craft_until = craft(tool), self.t + 5
+        elif event == "PostToolUseFailure":
+            job["fails"] += 1
+            job["streak"] += 1
+            if self.mode in WORKING:
+                self.squash_v = 3                     # winces
+                self.bits += [[-24, -52, 0.0, "drop"], [24, -52, 0.0, "drop"]]
+            return STUCK.get(job["streak"])
+        elif event == "PostToolUse":
+            stuck, job["streak"] = job["streak"] >= 3, 0
+            if stuck:
+                self.joy = min(1.0, self.joy + 0.3)
+                return UNSTUCK
+        return None
+
+    def finish(self, job, where):
+        """Claude is done. How big a fuss he makes depends on what it took."""
+        n = (self.t - job["since"]) / 60 if job else 0
+        m, record = self.memory, False
+        if n >= 10:
+            record, m.longest = 0 < m.longest < n, max(m.longest, n)
+        if not job or n < 10 and job["steps"] < 40 and job["fails"] < 5:
+            return self.cheer([f"All done{where}!"], 1)
+        words = RECORD if record else PROUD if n >= 2 else PROUD[2:]
+        self.cheer([w.format(where=where, n=round(n), k=job["steps"]) for w in words], 1)
+        self.joy, self.festive = 1.0, 6.0
+        if self.grounded():
+            self.set("proud", 7)
+
+    def long_haul(self):
+        """During a long turn: remark on it now and then, and have some tea."""
+        self.jobs = {k: j for k, j in self.jobs.items() if k in self.sessions}
+        busy = [j for k, j in self.jobs.items() if self.sessions[k][0] in ("tool", "busy")]
+        if not busy or self.mode not in WORKING or self.mode == "sip":
+            return
+        job = min(busy, key=lambda j: j["since"])
+        minutes = (self.t - job["since"]) / 60
+        mark = max((k for k in MARATHON if k <= minutes), default=0)
+        if mark > job["told"]:
+            job["told"] = mark
+            self.next_sip = 0
+            self.say(MARATHON[mark])
+        if mark and self.t >= self.next_sip:
+            self.next_sip = self.t + self.rng.uniform(240, 420)
+            self.set("sip", 5)
 
     def work(self):
         """What the sessions add up to: "waiting", "tool", "busy" or None."""
@@ -1215,12 +1316,16 @@ class Pet:
         for i in self.agents:
             if i not in known:
                 used = [m["color"] for m in self.minis]
-                color = min(MINI_COLORS, key=used.count)
+                fewest = min(map(used.count, MINI_COLORS))
+                color = self.rng.choice([k for k in MINI_COLORS if used.count(k) == fewest])
                 self.minis.append({"id": i, "color": color, "x": 0.0, "y": -20.0, "rot": 0.0,
-                                   "size": 0.0, "back": False, "left": False})
+                                   "size": 0.0, "back": False, "left": False, "bye": 0.9})
         for m in self.minis:
             m["left"] = m["id"] not in self.agents
-            on = self.mode == "watch" and not m["left"]
+            if m["left"]:                  # a wave and a hop before it goes
+                m["bye"] -= dt
+                m["back"], m["rot"] = False, 0.0
+            on = m["bye"] > 0 and self.grounded() if m["left"] else self.mode == "watch"
             m["size"] = approach(m["size"], 1 if on else 0, 11, dt)
         self.minis = [m for m in self.minis if not (m["left"] and m["size"] < 0.05)]
 
@@ -1233,7 +1338,7 @@ class Pet:
             self.greeted_level = 0
         elif self.mode == "watch" and level > self.greeted_level and self.t - self.level_since > 0.8:
             self.greeted_level = level     # wait for the count to settle before remarking
-            self.say(CREW[level])
+            self.say(MEET[trait(here[0])] + CREW[1] if level == 1 else CREW[level])
         for i, m in enumerate(here):
             rot, back = 0.0, False
             if level == 1:
@@ -1255,6 +1360,11 @@ class Pet:
             m["rot"], m["back"] = rot, back
 
     @property
+    def sipping(self):
+        """How far the cup is raised, from 0 to 1: up for a good second in the middle."""
+        return min(1, max(0, 1.6 - abs(self.timer - 2.5)))
+
+    @property
     def side(self):
         """Which side of him has more room on the screen."""
         return 1 if self.x < (self.area[0] + self.area[2]) / 2 else -1
@@ -1274,6 +1384,9 @@ class Pet:
             self.wins = self.desk.windows()
             self.outfit = calendar.outfit(self.memory.clock(), self.memory.met,
                                           self.mode == "sleep") if self.memory.dress else []
+            if self.memory.dress and any(j["streak"] >= 3 for j in self.jobs.values()):
+                self.outfit.append("headband")
+            self.long_haul()
             self.hidden = self.mode != "drag" and self.desk.fullscreen_app(self.x, self.y - 10)
             if self.grounded():
                 self.area = self.desk.work_area(self.x, self.y - 10)
@@ -1321,10 +1434,10 @@ class Pet:
             self.x, self.y = nx, ny
 
     def fly(self, dt):
-        self.vy += self.gravity * dt
         old = self.y
         self.x += self.vx * dt
-        self.y += self.vy * dt
+        self.y += (self.vy + self.gravity * dt / 2) * dt       # exact at any frame rate
+        self.vy += self.gravity * dt
         left, right = self.area[0] + 44 * self.s, self.area[2] - 44 * self.s
         if not left <= self.x <= right:
             self.x = min(max(self.x, left), right)
@@ -1409,8 +1522,11 @@ class Pet:
                 self.facing = self.side       # step away from the edge to fit everyone in
                 self.mode, self.errand = "walk", None
                 return self.walk(dt)
-            pose = {"waiting": "alert", "agents": "watch", "tool": "type", "busy": "think"}[work]
-            settled = self.mode in ("type", "think") and self.timer > 0
+            pose = {"waiting": "alert", "agents": "watch", "tool": self.craft,
+                    "busy": self.craft if self.t < self.craft_until else "think"}[work]
+            if self.mode != "sip":        # his own pastimes can wait
+                self.timer = min(self.timer, 1.5)
+            settled = self.mode in WORKING and self.timer > 0
             if self.mode != pose and (work in ("waiting", "agents") or not settled):
                 self.set(pose, 1.5)       # long enough that quick steps don't flicker
             return
@@ -1493,14 +1609,14 @@ class Pet:
                 "air": min(max(self.vx / self.s / 40, -20), 20),
                 "walk": 3 * self.facing}.get(self.mode, 0)
         self.rot = approach(self.rot, lean, 10, dt)
-        low = {"sleep": 2, "type": 1, "fish": 1, "trip": 1.6, "sulk": 1, "stretch": -0.6}.get(
+        low = {"sleep": 2, "type": 1, "read": 0.8, "proud": -0.5, "fish": 1, "trip": 1.6, "sulk": 1, "stretch": -0.6}.get(
             self.mode, 0.5 if self.mood == "sleepy" and self.mode == "idle" else 0)
         self.droop = approach(self.droop, low, 6, dt)
         for i in (0, 1):
             up = 0.0
             if self.mode in ("air", "drag"):
                 up = 2 + 0.5 * math.sin(self.t * 14 + i * math.pi)
-            elif self.happy > 0 and self.mode != "sleep":
+            elif self.happy > 0 and self.mode not in ("sleep", "proud"):
                 up = 1.5 + math.sin(self.t * 13)
             elif self.errand == "give":     # the ball is up there
                 up = 2.4
@@ -1526,6 +1642,14 @@ class Pet:
                 up = 0.6 + 0.9 * math.sin(self.t * 1.9 + i * math.pi)
             elif level == 6:
                 up = 1.4 + 1.4 * math.sin(self.t * 21 + i * 2)
+            elif self.mode == "proud":      # holding up the cup
+                up = 2.8
+            elif self.mode == "read":
+                up = -0.6
+            elif self.mode == "spy":
+                up = 1.2 * ((i == 1) == (self.facing > 0))
+            elif self.mode == "sip":
+                up = self.sipping * ((i == 1) == (self.facing > 0))
             elif self.mode == "type":
                 up = 0.6 * (math.sin(self.t * 19 + i * math.pi) > 0)
             elif self.mode == "think" and i == 1:
@@ -1542,6 +1666,10 @@ class Pet:
             lx, ly = self.facing, 0.1
         elif self.mode == "sleep":
             lx = ly = 0
+        elif self.mode == "read":           # along the line, then back to the next
+            lx, ly = self.t * 0.8 % 1 * 2.4 - 1.2, 1
+        elif self.mode in ("spy", "sip"):
+            lx, ly = self.facing, 0
         elif self.mode == "type":
             lx, ly = math.sin(self.t * 1.6) * 0.6, 0.5
         elif self.mode == "eat":
@@ -1582,6 +1710,9 @@ class Pet:
             elif self.mode == "eat":
                 self.bits.append([30 * self.facing + self.rng.uniform(-8, 8), -22, 0.0, "crumb"])
                 self.bit_timer = 0.25
+            elif self.mode == "sip":
+                self.bits.append([44 * self.facing, -38, 0.0, "steam"])
+                self.bit_timer = 0.5
             elif self.mode == "sulk":
                 self.bits.append([self.rng.choice((-26, 26)), -60, 0.0, "puff"])
                 self.bit_timer = 2.4
@@ -1672,6 +1803,7 @@ class Pet:
         if level == 3:                                      # the baton
             i = 1 if self.side > 0 else 0
             self.box(c, 5.6 * self.side - 0.2, top - 1.2 - self.arms[i], 0.4, 3.4, 0xFFC98F3C)
+        self.draw_props(c, top, floor)
         if self.mode == "type":
             self.box(c, -2.75, floor - 3.5, 5.5, 3.5, LID)
             self.box(c, -3.25, floor - 0.5, 6.5, 0.5, LID_EDGE)
@@ -1718,6 +1850,42 @@ class Pet:
             c.place(ox, oy, self.s)
             self.draw_bubble(c)
 
+    def draw_props(self, c, top, floor):
+        """What he holds while Claude works, and the cup he gets for it."""
+        f = self.facing
+
+        def box(x, y, w, h, color):        # x counts from the middle to the side he faces
+            self.box(c, x if f > 0 else -x - w, y, w, h, color)
+
+        if self.mode == "read":
+            box(-3.4, floor - 3.6, 6.8, 2.9, 0xFF7A4F6D)
+            for x in (-3.1, 0.15):
+                box(x, floor - 3.8, 2.95, 2.7, CREAM)
+                for line in (0.5, 1.2, 1.9):
+                    box(x + 0.4, floor - 3.8 + line, 2.1, 0.25, 0xFFC9BFAE)
+            turn = self.t % 2.5 / 0.5      # and now and then a page goes over
+            if turn < 1:
+                box(2.4 - 4.8 * turn, floor - 4.3, 0.7, 3, WHITE)
+        elif self.mode == "spy":
+            box(3.2, top + 0.9, 2.6, 1.2, 0xFF8A5F3C)
+            box(5.8, top + 0.7, 2.4, 1.6, 0xFFC98F3C)
+            box(8.2, top + 0.5, 0.7, 2, 0xFF8A5F3C)
+        elif self.mode == "sip":
+            hand = top + 2 - self.arms[1 if f > 0 else 0]
+            x = 5.6 - 1.8 * self.sipping
+            box(x, hand - 0.8, 2, 2, WHITE)
+            box(x + 2, hand - 0.4, 0.6, 1.1, WHITE)
+            box(x + 0.2, hand - 0.8, 1.6, 0.4, 0xFF9C6B3F)
+        elif self.mode == "proud":
+            up = top - 4.2 - self.tall * self.s / self.px
+            gold, dark = 0xFFE8C26A, 0xFFC49A3C
+            box(-1.7, up, 3.4, 1.9, gold)
+            box(-2.6, up + 0.3, 0.9, 1.1, dark)
+            box(1.7, up + 0.3, 0.9, 1.1, dark)
+            box(-1, up + 1.9, 2, 0.5, gold)
+            box(-0.4, up + 2.4, 0.8, 0.8, dark)
+            box(-1.3, up + 3.2, 2.6, 0.7, dark)
+
     def draw_rod(self, c, top):
         """The fishing rod, its line, and whatever is on it."""
         f, u = self.facing, self.px
@@ -1745,26 +1913,53 @@ class Pet:
         if m["size"] < 0.05:
             return
         px, mine = max(1, round(3 * self.s)), MINI_COLORS.index(m["color"])
-        beat = self.t * 9 + mine * 1.3
-        c.place(ox + round(m["x"] * self.s), oy + round(m["y"] * self.s) - 4 * px,
-                m["size"], rot=m["rot"])
+        beat, kind = self.t * 9 + mine * 1.3, trait(m)
+        calm = self.level <= 3 and not m["left"]          # room for some character
+        x, y, rot, down = m["x"], m["y"], m["rot"], 0
+        if m["left"]:
+            y -= 14 * abs(math.sin((0.9 - m["bye"]) * math.pi * 2.2))
+        elif calm and kind == "eager":
+            y -= 7 * abs(math.sin(self.t * 8))
+        elif calm and kind == "show-off" and self.t % 5 < 0.6:
+            rot, y = self.t % 5 / 0.6 * 360, y - 16 * math.sin(self.t % 5 / 0.6 * math.pi)
+        elif calm and kind == "clumsy":
+            over = min(1, max(0, 1.2 - abs(self.t % 6 - 3)) * 4)
+            rot = 80 * over if over else 5 * math.sin(self.t * 5)
+            y -= 5 * over                                 # its arms are longer than its legs
+        elif calm and kind == "shy":                      # hides behind its laptop
+            down = 2.2 if math.hypot(self.desk.cursor()[0] - self.x - x * self.s,
+                                     self.desk.cursor()[1] - self.y) < 130 * self.s else 0.8
+        asleep = calm and kind == "sleepy" and self.t % 9 < 6.5
+        if asleep:
+            beat, down = 0, 1
+        c.place(ox + round(x * self.s), oy + round(y * self.s) - 4 * px, m["size"], rot=rot)
 
         def box(x, y, w, h, color=m["color"]):
             c.rect(round(x * px), round((y + 4) * px), round(w * px), round(h * px), color)
 
         running = self.level in (4, 6)
         for i, x in enumerate(LEGS):
-            box(x, -2, 1, 2 - (running and math.sin(beat * 2 + i * math.pi) > 0))
-        box(-4, -8, 8, 6)
-        up = {3: 2, 4: 2, 5: 0.5}.get(self.level, 0)
+            if down < 2:
+                box(x, -2 + down, 1, 2 - down - (running and not down and math.sin(beat * 2 + i * math.pi) > 0))
+        box(-4, -8 + down, 8, 6)
+        up = 3 if m["left"] else {3: 2, 4: 2, 5: 0.5}.get(self.level, 0) * (not asleep) - down
         box(-6, -6 - up - (math.sin(beat * 2) > 0), 2, 2)
         box(4, -6 - up - (math.sin(beat * 2) < 0), 2, 2)
         for x in EYES:
-            if (self.t + mine * 0.7) % 3.1 < 0.12:
-                box(x, -6.4, 1, 0.4, EYE)
+            if asleep or (self.t + mine * 0.7) % 3.1 < 0.12:
+                box(x, -6.4 + down, 1, 0.4, EYE)
             else:
-                box(x, -7, 1, 1, EYE)
-        if self.level <= 2:                 # hard at work
+                box(x, -7 + down, 1, 1, EYE)
+        if kind == "bookish":               # glasses
+            for x in (-3.7, 1.3):
+                for bx, by, bw, bh in ((0, 0, 2.4, 0.4), (0, 2, 2.4, 0.4), (0, 0, 0.4, 2.4), (2, 0, 0.4, 2.4)):
+                    box(x + bx, -7.7 + by, bw, bh, INK)
+            box(-1.3, -6.8, 2.6, 0.4, INK)
+        if asleep:
+            for i in range(3):
+                age = (self.t * 0.6 + i / 3) % 1
+                box(4 + age * 4, -9 - age * 6, 1, 1, int(255 * (1 - age)) << 24 | SNOOZE)
+        if self.level <= 2 and not m["left"]:       # hard at work
             box(-3, -3, 6, 3, LID)
             box(-0.5, -2, 1, 1, CREAM)
 
@@ -1843,7 +2038,7 @@ class Pet:
 
     def draw_bubble(self, c):
         w, h = c.measure(self.words, 13, 215)
-        bw, bh, bottom = w + 18, h + 12, -76 - self.tall
+        bw, bh, bottom = w + 18, h + 12, -76 - self.headroom
         # Slide sideways to stay on the screen.
         reach = VIEW_W / 2 - 4
         lo = max(-reach, (self.area[0] - self.x) / self.s + 4)

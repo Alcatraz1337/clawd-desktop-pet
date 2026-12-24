@@ -82,6 +82,15 @@ class GettingAround(unittest.TestCase):
         run(pet, 5, pet.grounded)
         self.assertEqual(pet.support[0], 7)
 
+    def test_gets_up_to_a_window_near_the_top_of_a_tall_screen(self):
+        pet = self.pet(1, False)
+        high = (9, (160, 300, 1180, 1100))
+        pet.wins = [high]
+        pet.desk.windows, pet.desk.rect = lambda: [high], lambda hwnd: high[1]
+        self.assertTrue(pet.leap(fishing=True))
+        run(pet, 8, pet.grounded)
+        self.assertEqual((pet.support[0], pet.y), (9, 300))
+
     def test_stays_put_on_the_floor_whatever_he_would_like_to_do(self):
         pet = self.pet(1, False)
         pet.stay = True

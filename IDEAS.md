@@ -9,5 +9,5 @@
    where he likes to nap.
 4. **A sense of the world** (done). Morning and night routines, a scarf in winter, small
    surprises on special days.
-5. **Richer Claude Code reactions.** Tired during marathon sessions, proud after a hard
+5. **Richer Claude Code reactions** (done). Tired during marathon sessions, proud after a hard
    one, mini Clawds with their own personalities.

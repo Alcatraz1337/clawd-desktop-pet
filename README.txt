@@ -20,10 +20,14 @@ Install
   folders in it can be deleted.
 
 What he does
-  - Types or thinks while a Claude Code session is working
+  - Joins in while a Claude Code session is working: types when Claude edits or runs things,
+    reads a book when it reads, gets out a telescope when it searches the web
+  - Ties on a headband after three failures in a row, has tea during long turns, and holds
+    up a cup after a long or a hard one
   - Waves, with a sound, when a session needs you
   - Cheers, with a sound, when a session finishes
-  - Brings out a mini Clawd for every subagent
+  - Brings out a mini Clawd for every subagent. Each color has its own character: one is
+    always asleep, one shows off, one is clumsy...
   - Naps when you are away. Click him, or pick him up and throw him.
   - Has moods. Pats make him playful, being thrown about too often makes him sulk (a few
     pats fix that), being ignored bores him, and long days make him sleepy.
@@ -53,7 +57,7 @@ Privacy
   The hooks tell Clawd the event, tool name, folder name, and session and subagent IDs.
   They never pass on your prompts, code or replies, and nothing leaves your PC.
   His memory holds only dates, counts, feelings, favourite spots, what he is
-  building, and whether he may build and dress up.
+  building, how long Claude's longest turn took, and whether he may build and dress up.
 
 Update
   Run the newer package's install.py. It replaces the old version.
