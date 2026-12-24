@@ -1,5 +1,6 @@
 """What Clawd remembers between runs: only dates, counts, feelings, favourite spots,
-what he is building, and whether he may build and dress up.
+what he is building, how long Claude's longest turn took, and whether he may build and
+dress up.
 
 No folder names, session names or anything else about your work ever goes in here.
 """
@@ -59,6 +60,7 @@ class Memory:
         self.home = point(raw.get("home"))                 # where he last was
         self.built_on = day(raw.get("built_on"))           # the day it was finished
         self.caught = get("caught", 0, 10**9)              # fish
+        self.longest = get("longest", 0.0, 10**6)          # minutes Claude took, at most
         self.energy, self.sore = get("energy", 1.0), get("sore", 0.0)
         spots = raw.get("spots")
         if not isinstance(spots, list) or len(spots) != SPOTS:
@@ -84,7 +86,7 @@ class Memory:
         raw = {name: getattr(self, name) for name in (
             "days", "pats", "throws", "finished", "finished_before", "bond", "energy",
             "sore", "spots", "dress", "build", "project",
-            "pieces", "where", "screen", "home", "caught")}
+            "pieces", "where", "screen", "home", "caught", "longest")}
         raw["met"] = self.met and self.met.isoformat()
         raw["last_day"] = self.last_day and self.last_day.isoformat()
         raw["celebrated"] = self.celebrated and self.celebrated.isoformat()

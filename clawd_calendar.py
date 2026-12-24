@@ -10,6 +10,7 @@ DARK, GREEN, PINK, ORANGE = 0xFF3B3340, 0xFF7E9A57, 0xFFE08AA0, 0xFFD98A2B
 # top of his head, so anything above it is negative. He is 8 wide, and 6 without legs.
 CLOTHES = {
     "scarf": [(-4.2, 3.2, 8.4, 1.1, RED), (1.6, 4.3, 1.4, 1.9, RED), (1.6, 5.7, 1.4, 0.5, WHITE)],
+    "headband": [(-4.1, 0, 8.2, 0.7, RED), (4, 0.1, 1.2, 0.5, RED), (4.8, 0.5, 0.6, 1.3, RED)],
     "santa": [(-2.8, -1.7, 5.6, 1.1, RED), (-1.6, -2.5, 4.4, 0.9, RED), (0.2, -3.1, 3.2, 0.7, RED),
               (3, -2.8, 1.1, 1.1, WHITE), (-3.6, -0.7, 7.2, 1, WHITE)],
     "party": [(-2, -1, 4, 1.1, BLUE), (-1.4, -2, 2.8, 1, GOLD), (-0.8, -2.8, 1.6, 0.8, BLUE),
