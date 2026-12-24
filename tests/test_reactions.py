@@ -35,6 +35,26 @@ class Poses(unittest.TestCase):
                            ("Edit", "type"), ("Bash", "type"), ("Whatever", "type"), (None, "type")):
             self.assertEqual(self.pose(tool), mode, tool)
 
+    def test_a_step_that_is_over_in_a_blink_still_shows(self):
+        pet = make_pet()
+        note(pet, "UserPromptSubmit")
+        run(pet, 3)
+        self.assertEqual(pet.mode, "think")
+        note(pet, "PreToolUse", "Read")
+        note(pet, "PostToolUse", "Read")
+        self.assertTrue(run(pet, 2, lambda: pet.mode == "read"))
+        run(pet, 2)
+        self.assertEqual(pet.mode, "read")
+        run(pet, 5)
+        self.assertEqual(pet.mode, "think")
+
+    def test_drops_his_own_pastimes_when_work_begins(self):
+        for pastime in ("think", "type"):
+            pet = make_pet()
+            pet.set(pastime, 20)
+            note(pet, "PreToolUse", "Read")
+            self.assertTrue(run(pet, 2, lambda: pet.mode == "read"), pastime)
+
     def test_changes_over_when_claude_does(self):
         pet = make_pet()
         note(pet, "PreToolUse", "Read")

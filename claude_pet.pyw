@@ -572,6 +572,7 @@ class Pet:
         self.level = self.greeted_level = 0
         self.jobs = {}                # turns under way: session -> what it has taken so far
         self.craft = "type"           # how he joins in with the tool in use
+        self.craft_until = 0.0        # most steps are over too fast to see, so he lingers
         self.next_sip = 0.0
         self.level_since = 0.0
         self.sessions = {}            # Claude Code sessions: id -> [state, folder, when]
@@ -1247,7 +1248,7 @@ class Pet:
             return None
         if event == "PreToolUse":
             job["steps"] += 1
-            self.craft = craft(tool)
+            self.craft, self.craft_until = craft(tool), self.t + 5
         elif event == "PostToolUseFailure":
             job["fails"] += 1
             job["streak"] += 1
@@ -1517,7 +1518,10 @@ class Pet:
                 self.facing = self.side       # step away from the edge to fit everyone in
                 self.mode, self.errand = "walk", None
                 return self.walk(dt)
-            pose = {"waiting": "alert", "agents": "watch", "tool": self.craft, "busy": "think"}[work]
+            pose = {"waiting": "alert", "agents": "watch", "tool": self.craft,
+                    "busy": self.craft if self.t < self.craft_until else "think"}[work]
+            if self.mode != "sip":        # his own pastimes can wait
+                self.timer = min(self.timer, 1.5)
             settled = self.mode in WORKING and self.timer > 0
             if self.mode != pose and (work in ("waiting", "agents") or not settled):
                 self.set(pose, 1.5)       # long enough that quick steps don't flicker
