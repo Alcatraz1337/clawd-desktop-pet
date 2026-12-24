@@ -1,5 +1,5 @@
-"""What Clawd remembers between runs: only dates, counts, feelings, favourite spots
-and whether he may dress up.
+"""What Clawd remembers between runs: only dates, counts, feelings, favourite spots,
+what he is building, and whether he may build and dress up.
 
 No folder names, session names or anything else about your work ever goes in here.
 """
@@ -44,6 +44,12 @@ class Memory:
         self.bond = get("bond", 0.3)
         self.dress = raw.get("dress") is not False         # may he wear things?
         self.celebrated = day(raw.get("celebrated"))       # the last special day he marked
+        self.build = raw.get("build") is not False         # may he build things?
+        self.project = raw["project"] if isinstance(raw.get("project"), str) else None
+        self.pieces = get("pieces", 0, 100)                # of the project, so far
+        self.where = get("where", 0.5)                     # along the floor
+        self.built_on = day(raw.get("built_on"))           # the day it was finished
+        self.caught = get("caught", 0, 10**9)              # fish
         self.energy, self.sore = get("energy", 1.0), get("sore", 0.0)
         spots = raw.get("spots")
         if not isinstance(spots, list) or len(spots) != SPOTS:
@@ -68,10 +74,12 @@ class Memory:
             return
         raw = {name: getattr(self, name) for name in (
             "days", "pats", "throws", "finished", "finished_before", "bond", "energy",
-            "sore", "spots", "dress")}
+            "sore", "spots", "dress", "build", "project",
+            "pieces", "where", "caught")}
         raw["met"] = self.met and self.met.isoformat()
         raw["last_day"] = self.last_day and self.last_day.isoformat()
         raw["celebrated"] = self.celebrated and self.celebrated.isoformat()
+        raw["built_on"] = self.built_on and self.built_on.isoformat()
         raw["seen"] = self.clock().timestamp()
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)

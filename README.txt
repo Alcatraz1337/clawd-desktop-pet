@@ -32,6 +32,11 @@ What he does
   - Plays. Right-click him and choose "Play ball", then throw it: he brings it back, unless
     he is grumpy or worn out. Left lying around, he kicks it about himself.
   - Eats snacks, also from the menu. They cheer him up and perk him up, until he is full.
+  - Potters about. He trips over his own feet, peeks over the edge of a window (he ducks if
+    your cursor comes close), and fishes off the end of a title bar.
+  - Builds a rocket, a house or a castle on the floor, piece by piece over an afternoon, and
+    starts something new the next day. A thrown ball knocks bits off. "Build things" in the
+    menu turns this off. You can click straight through whatever he has built.
   - Knows the time of day and year. A scarf in winter, a hat on special days, a nightcap in
     bed, and snow, confetti or bats now and then. Seasons are the northern ones. "Dress up"
     in the menu turns the clothes off, and he remembers that.
@@ -47,8 +52,8 @@ What the installer changes
 Privacy
   The hooks tell Clawd the event, tool name, folder name, and session and subagent IDs.
   They never pass on your prompts, code or replies, and nothing leaves your PC.
-  His memory holds only dates, counts, feelings, favourite spots and whether he
-  may dress up.
+  His memory holds only dates, counts, feelings, favourite spots, what he is
+  building, and whether he may build and dress up.
 
 Update
   Run the newer package's install.py. It replaces the old version.

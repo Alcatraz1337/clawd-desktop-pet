@@ -1,0 +1,248 @@
+"""Run with: python -m unittest discover tests"""
+import os
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+
+from clawd_projects import PLANS, Site
+from test_mood import Clock, Memory, claude_pet, make_pet, run, throw
+from test_toys import fling
+
+WINDOW = (7, (500, 400, 1500, 900))
+
+
+def perched(rect=WINDOW[1], memory=None):
+    pet = make_pet(memory)
+    window = (7, rect)
+    pet.desk.windows = lambda: [window]
+    pet.desk.rect = lambda hwnd: rect
+    pet.wins, pet.support = [window], window
+    pet.x, pet.y = (rect[0] + rect[2]) / 2, rect[1]
+    pet.set("idle", 60)
+    return pet
+
+
+def ready_to_build(memory=None):
+    pet = make_pet(memory)
+    pet.next_piece = 0
+    pet.set("idle", 0)
+    return pet
+
+
+def build_up(pet, pieces, limit=600):
+    """Let him work without the breaks between pieces."""
+    def there():
+        pet.next_piece = min(pet.next_piece, 0)
+        pet.energy, pet.boredom = 1.0, 0.0
+        return pet.memory.pieces >= pieces
+    return run(pet, limit * pieces, there)
+
+
+class Rarity(unittest.TestCase):
+    def test_treats_stay_treats(self):
+        pet, last, times = perched(), None, {"fish": 0, "peek": 0}
+        for _ in range(2 * 3600 * 20):
+            pet.tick(0.05)
+            if pet.mode != last and pet.mode in times:
+                times[pet.mode] += 1
+            last = pet.mode
+        self.assertTrue(1 <= times["fish"] <= 14, times)
+        self.assertTrue(1 <= times["peek"] <= 30, times)
+
+
+class Tripping(unittest.TestCase):
+    def test_trips_over_now_and_then_and_gets_up_again(self):
+        pet = make_pet()
+        self.assertTrue(run(pet, 4 * 3600, lambda: pet.mode == "trip"))
+        self.assertTrue(run(pet, 3, lambda: pet.mode != "trip"))
+
+    def test_a_trip_does_not_stop_him_fetching(self):
+        pet = make_pet()
+        pet.toss_in("ball")
+        run(pet, 4)
+        fling(pet)
+        run(pet, 1)
+        pet.set("trip", 1.9)
+        run(pet, 1)
+        self.assertEqual(pet.mode, "trip")
+        self.assertTrue(run(pet, 30, lambda: pet.ball.holder == "clawd"))
+
+    def test_gets_up_at_once_when_needed(self):
+        pet = make_pet()
+        pet.set("trip", 1.9)
+        pet.hear({"event": "Notification", "session": "a"})
+        run(pet, 0.1)
+        self.assertEqual(pet.mode, "alert")
+
+
+class Peeking(unittest.TestCase):
+    def test_only_peeks_from_a_window(self):
+        pet = make_pet()
+        self.assertFalse(run(pet, 3600, lambda: pet.mode == "peek"))
+        pet = perched()
+        seen = lambda: pet.mode == "peek"
+        for _ in range(200):
+            pet.choose()
+            if seen():
+                break
+            pet.x, pet.y, pet.support = 1000, 400, WINDOW
+        self.assertTrue(seen())
+
+    def test_hides_behind_the_edge_and_ducks_when_the_cursor_is_near(self):
+        pet = perched()
+        pet.desk.at = (100, 1000)
+        pet.set("peek", 6)
+        run(pet, 2)
+        peeking = pet.duck
+        self.assertTrue(4 < peeking < 6)
+        pet.desk.at = (1000, 380)
+        run(pet, 1)
+        self.assertGreater(pet.duck, 8)
+        pet.set("idle", 60)
+        run(pet, 2)
+        self.assertLess(pet.duck, 0.05)
+
+    def test_is_whole_again_the_moment_he_leaves_the_window(self):
+        pet = perched()
+        pet.set("peek", 6)
+        run(pet, 2)
+        pet.desk.windows, pet.desk.rect = lambda: [], lambda hwnd: None
+        pet.wins = []
+        pet.fall()
+        run(pet, 0.05)
+        self.assertEqual(pet.duck, 0)
+
+
+class Fishing(unittest.TestCase):
+    def test_needs_a_high_enough_window_with_room_beside_it(self):
+        self.assertIsNone(make_pet().pier())
+        self.assertIsNone(perched((500, 980, 1500, 1040)).pier())
+        self.assertIsNone(perched((0, 400, 1920, 900)).pier())
+        self.assertIsNotNone(perched((0, 400, 1200, 900)).pier())
+
+    def test_walks_to_the_edge_and_fishes_off_it(self):
+        pet = perched()
+        pet.x = 1200
+        pet.set("walk", 60, errand="fish")
+        self.assertTrue(run(pet, 30, lambda: pet.mode == "fish"))
+        self.assertAlmostEqual(pet.x, 1470, delta=10)
+        self.assertEqual(pet.facing, 1)
+        self.assertTrue(run(pet, 60, lambda: pet.mode == "catch"))
+
+    def test_remembers_how_many_fish_he_has_caught(self):
+        with tempfile.TemporaryDirectory() as folder:
+            memory = Memory(os.path.join(folder, "m.json"), Clock())
+            pet = perched(memory=memory)
+            pet.reel_in("fish")
+            pet.reel_in("boot")
+            pet.remember()
+            self.assertEqual(Memory(memory.path, Clock()).caught, 1)
+
+    def test_a_cookie_on_the_hook_gets_eaten(self):
+        pet = perched()
+        pet.reel_in("cookie")
+        self.assertIsNotNone(pet.snack)
+        self.assertTrue(run(pet, 60, lambda: pet.snack is None))
+
+    def test_window_vanishing_while_he_fishes(self):
+        for errand, mode in (("fish", "walk"), (None, "fish"), (None, "catch"), (None, "peek")):
+            pet = perched()
+            pet.set(mode, 20, errand=errand)
+            run(pet, 0.5)
+            pet.desk.rect = lambda hwnd: None
+            pet.desk.windows = lambda: []
+            self.assertTrue(run(pet, 5, lambda: pet.y == 1040))
+
+
+class Building(unittest.TestCase):
+    def test_adds_a_piece_at_a_time_until_it_is_done(self):
+        pet = ready_to_build()
+        self.assertTrue(run(pet, 300, lambda: pet.memory.pieces == 1))
+        self.assertGreater(pet.next_piece, 300)
+        size = len(PLANS[pet.memory.project])
+        self.assertTrue(build_up(pet, size))
+        self.assertGreater(pet.joy, 0.5)
+        pet.next_piece = 0
+        run(pet, 600)
+        self.assertEqual(pet.memory.pieces, size)
+
+    def test_starts_something_else_the_next_day(self):
+        clock = Clock()
+        pet = ready_to_build(Memory(None, clock))
+        first = PLANS and run(pet, 300, lambda: pet.memory.pieces == 1) and pet.memory.project
+        build_up(pet, len(PLANS[first]))
+        clock.now += timedelta(days=1)
+        pet.next_piece = 0
+        self.assertTrue(run(pet, 600, lambda: pet.memory.project != first))
+
+    def test_carries_on_after_a_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            memory = Memory(os.path.join(folder, "m.json"), Clock())
+            pet = ready_to_build(memory)
+            build_up(pet, 3)
+            pet.remember()
+            again = make_pet(Memory(memory.path, Clock()))
+            self.assertEqual((again.memory.pieces, again.memory.project),
+                             (memory.pieces, memory.project))
+            self.assertIsNotNone(again.site)
+            self.assertAlmostEqual(again.site.x, pet.site.x, delta=1)
+
+    def test_a_thrown_ball_or_a_thrown_clawd_knocks_bits_off(self):
+        for how in ("ball", "clawd"):
+            pet = ready_to_build()
+            build_up(pet, 5)
+            run(pet, 1)
+            pet.set("idle", 60)
+            if how == "ball":
+                pet.toss_in("ball")
+                pet.ball.x, pet.ball.y = pet.site.x - 200, 1000
+                fling(pet, 1500, -50)
+                run(pet, 1)
+            else:
+                pet.x = pet.site.x
+                throw(pet)
+            self.assertEqual(pet.memory.pieces, 3, how)
+
+    def test_can_be_told_not_to_build(self):
+        pet = ready_to_build()
+        pet.memory.build = False
+        self.assertFalse(run(pet, 1800, lambda: pet.memory.pieces))
+        self.assertIsNone(pet.site)
+
+    def test_damaged_memory_is_survived(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "m.json")
+            for text in ('{"project": "death star", "pieces": 4}', '{"project": [], "pieces": 1e9}',
+                         '{"project": "castle", "pieces": 999, "where": "left", "built_on": 3}'):
+                with open(path, "w") as f:
+                    f.write(text)
+                pet = ready_to_build(Memory(path, Clock()))
+                run(pet, 300)
+                pet.remember()
+
+
+class Drawing(unittest.TestCase):
+    def test_everything_can_be_drawn(self):
+        canvas = claude_pet.Canvas(340, 380)
+        pet = perched()
+        for facing in (-1, 1):
+            pet.facing = facing
+            for mode in ("trip", "peek", "fish", "build", "catch"):
+                for pet.hooked in claude_pet.CATCHES if mode == "catch" else [None]:
+                    pet.set(mode, 2)
+                    for _ in range(38):
+                        pet.timer -= 0.05
+                        pet.animate(0.05, (0, 0))
+                        pet.draw(canvas)
+        site = Site(1.0)
+        canvas = claude_pet.Canvas(site.size, site.size)
+        for site.project, plan in PLANS.items():
+            for site.pieces in range(len(plan) + 1):
+                site.draw(canvas)
+            for piece in plan:
+                for x, y, w, h, color in piece:         # it must fit its window
+                    self.assertTrue(-12 <= x and x + w <= 12 and -24 <= y and y + h <= 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
