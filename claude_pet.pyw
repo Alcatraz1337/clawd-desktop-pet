@@ -433,7 +433,7 @@ CRASH = ["My {}!", "That took me ages!", "It's fine. I'll fix it. Again."]
 CATCHES = {                            # how likely, its color, and what he says
     "fish": (45, 0x5B8DB8, ["That's fish number {}. I let it go.", "Fish number {}! We had a nice chat."]),
     "boot": (15, 0x8A5F3C, ["A boot. I'd need three more."]),
-    "semicolon": (12, 0x4A4550, ["So that's where it went."]),
+    "semicolon": (12, 0x9A8FB0, ["So that's where it went."]),
     "star": (8, 0xDDB15C, ["I caught a star! Don't tell the sky."]),
     "cookie": (10, 0xC98F3C, ["A cookie! Down there?"]),
     None: (10, 0, ["Nothing. It isn't about the fish.", "It got away. It was enormous."]),
@@ -506,7 +506,8 @@ class Pet:
         self.festive = 0.0            # seconds of snow, confetti or bats still to come
         self.flurry = rng.uniform(1200, 2400)
         self.effect_timer = 0.0
-        self.diving = False           # jumping down past any windows, to the floor
+        self.aim = -math.inf          # when jumping: do not land on anything above this
+        self.wish = None              # what he jumped there to do
         self.doze = self.tossed = self.placed = False
         self.tickles = 0.0            # recent pats
         self.zoomies = rng.uniform(900, 2400)
@@ -556,11 +557,26 @@ class Pet:
         likes = dict(WEIGHTS[self.mood])
         if self.mood == "content":
             likes.update(calendar.HABITS.get(self.part, {}))
-        possible = {"kick": self.kickable, "peek": lambda: self.support,
-                    "fish": lambda: self.pier() is not None, "build": self.can_build}
+        # Some things need the right place. If he can jump there, that will do too.
+        ready = {"kick": self.kickable, "peek": lambda: self.support,
+                 "fish": lambda: self.pier() is not None,
+                 "build": lambda: self.can_build() and not self.support}
+        travel = {} if self.stay else {
+            "peek": self.landings, "fish": lambda: self.landings(fishing=True),
+            "build": self.can_build}
         odds = {k: v for k, v in likes.items() if not (self.stay and k in ROAMING)
-                and (k not in possible or possible[k]()) and self.rests.get(k, 0) <= 0}
-        pick = self.rng.choices(list(odds), list(odds.values()))[0]
+                and self.rests.get(k, 0) <= 0
+                and (k not in ready or ready[k]() or k in travel and travel[k]())}
+        wish, self.wish = self.wish, None
+        pick = wish if wish in odds and ready[wish]() else \
+            self.rng.choices(list(odds), list(odds.values()))[0]
+        if pick in travel and not ready[pick]():
+            if pick == "build":
+                self.dive(self.side)
+            elif not self.leap(fishing=pick == "fish"):
+                return self.set("idle", 1)
+            self.wish = pick
+            return
         if pick in RESTS:
             self.rests[pick] = self.rng.uniform(*RESTS[pick])
         if pick == "come" and not self.approachable():
@@ -730,11 +746,12 @@ class Pet:
             self.x = min(max(self.x + self.facing * 70 * self.s * dt, r[0] + 46 * self.s),
                          r[2] - 46 * self.s)
 
-    def pier(self):
-        """The nearest end of the window he is on that he could fish from, if any."""
-        if not self.support or self.area[3] - self.support[1][1] < 130 * self.s:
+    def pier(self, r=None):
+        """The nearest end he could fish from of a window, normally the one he is on, if any."""
+        r = r or self.support and self.support[1]
+        if not r or self.area[3] - r[1] < 130 * self.s:
             return None
-        r, m, reach = self.support[1], 30 * self.s, 70 * self.s
+        m, reach = 30 * self.s, 70 * self.s
         ends = [x for x, tip in ((r[0] + m, r[0] + m - reach), (r[2] - m, r[2] - m + reach))
                 if self.area[0] < tip < self.area[2]]
         return min(ends, key=lambda x: abs(x - self.x), default=None)
@@ -761,7 +778,7 @@ class Pet:
 
     def can_build(self):
         m = self.memory
-        return m.build and self.next_piece <= 0 and not self.support \
+        return m.build and self.next_piece <= 0 \
             and (self.finished() or self.site_area == self.area) \
             and not (self.plan() and self.finished() and m.built_on == m.clock().date())
 
@@ -891,9 +908,7 @@ class Pet:
             return False
         way = 1 if toy.x > self.x else -1
         if self.support:                   # it is down on the floor, so down he goes
-            self.facing, self.support, self.diving = way, None, True
-            self.vx, self.vy = way * 150 * self.s, -330 * self.s
-            self.set("air")
+            self.dive(way)
         elif near and self.y - toy.y < 34 * self.s:
             self.facing = way
             if toy is self.snack:
@@ -994,17 +1009,23 @@ class Pet:
             if self.area[1] + 105 * self.s < r[1] < self.area[3] - 20 * self.s:
                 yield i, hwnd, r
 
-    def leap(self):
-        """Jump onto the top of a nearby window, if there is one."""
+    def landings(self, fishing=False):
+        """[(x, y)]: places on top of nearby windows he could jump to."""
         spots, m = [], 30 * self.s
         for i, hwnd, r in self.ledges():
             lo, hi = max(r[0], self.area[0]) + m, min(r[2], self.area[2]) - m
-            if hi <= lo or (self.support and self.support[0] == hwnd):
+            if hi <= lo or (self.support and self.support[0] == hwnd) \
+                    or fishing and self.pier(r) is None:
                 continue
             x = min(max(self.x + self.rng.uniform(-150, 150) * self.s, lo), hi)
-            if abs(x - self.x) < 650 * self.s and self.y - r[1] < 800 * self.s \
+            if abs(x - self.x) < 650 * self.s and self.y - r[1] < 1000 * self.s \
                     and self.clear_at(i, x, r[1]):
                 spots.append((x, r[1]))
+        return spots
+
+    def leap(self, fishing=False):
+        """Jump onto the top of a nearby window, if there is one."""
+        spots = self.landings(fishing)
         if not spots:
             return False
         x, top = self.rng.choice(spots)
@@ -1013,9 +1034,15 @@ class Pet:
         up, down = math.sqrt(2 * (self.y - peak) / g), math.sqrt(2 * (top - peak) / g)
         self.vx, self.vy = (x - self.x) / (up + down), -g * up
         self.facing = 1 if x > self.x else -1
-        self.support = None
+        self.support, self.aim = None, top
         self.set("air")
         return True
+
+    def dive(self, way):
+        """Jump down to the floor, past any windows."""
+        self.facing, self.support, self.aim = way, None, math.inf
+        self.vx, self.vy = way * 150 * self.s, -330 * self.s
+        self.set("air")
 
     @property
     def gravity(self):
@@ -1038,6 +1065,7 @@ class Pet:
             return
         dragged, self.grab = self.grab[4], None
         if dragged:
+            self.aim, self.wish = -math.inf, None
             self.tossed = math.hypot(self.vx, self.vy) > 700 * self.s
             self.placed = not self.tossed      # put down with care: a place worth liking
             self.boredom = 0.0
@@ -1265,8 +1293,8 @@ class Pet:
             self.vx *= -0.45
         if self.vy <= 0:
             return
-        for i, hwnd, r in () if self.diving else self.ledges():
-            if old <= r[1] + 1 and self.y >= r[1] and r[0] < self.x < r[2] \
+        for i, hwnd, r in self.ledges():
+            if r[1] >= self.aim - 2 and old <= r[1] + 1 and self.y >= r[1] and r[0] < self.x < r[2] \
                     and self.clear_at(i, self.x, r[1]):
                 return self.land(r[1], (hwnd, r))
         if self.y >= self.area[3]:
@@ -1275,7 +1303,7 @@ class Pet:
     def land(self, y, support):
         hard = self.vy > 1500 * self.s
         self.squash_v = min(self.vy / self.s / 110, 13)
-        self.y, self.support, self.diving = y, support, False
+        self.y, self.support, self.aim = y, support, -math.inf
         self.vx = self.vy = 0.0
         self.set("idle", self.rng.uniform(1, 2.5))
         tossed, self.tossed = self.tossed, False

@@ -50,6 +50,44 @@ class Rarity(unittest.TestCase):
         self.assertTrue(1 <= times["peek"] <= 30, times)
 
 
+class GettingAround(unittest.TestCase):
+    """On a tall screen with a window across nearly all of it, and a narrower one below."""
+    AREA = (0, 0, 1440, 2512)
+    WIDE, NARROW = (8, (8, 1000, 1435, 2290)), (7, (190, 1870, 1310, 2500))
+
+    def pet(self, seed, on_wide):
+        pet = make_pet(seed=seed)
+        pet.desk.work_area = lambda x, y: self.AREA
+        pet.desk.windows = lambda: [self.NARROW, self.WIDE]
+        pet.desk.rect = lambda hwnd: dict([self.NARROW, self.WIDE])[hwnd]
+        pet.area, pet.wins, pet.site_area = self.AREA, [self.NARROW, self.WIDE], None
+        pet.x, pet.y, pet.support = 700, 1000 if on_wide else 2512, self.WIDE if on_wide else None
+        pet.set("idle", 1)
+        return pet
+
+    def test_does_everything_within_the_hour_wherever_he_starts(self):
+        for seed in (1, 2, 3):
+            for on_wide in (True, False):
+                pet, seen = self.pet(seed, on_wide), set()
+
+                def all_done():
+                    seen.add(pet.mode)
+                    return {"fish", "peek", "build"} <= seen
+                self.assertTrue(run(pet, 3600, all_done), (seed, on_wide, seen))
+
+    def test_jumping_down_to_a_window_does_not_land_him_where_he_was(self):
+        pet = self.pet(1, True)
+        self.assertTrue(pet.leap(fishing=True))
+        run(pet, 5, pet.grounded)
+        self.assertEqual(pet.support[0], 7)
+
+    def test_stays_put_on_the_floor_whatever_he_would_like_to_do(self):
+        pet = self.pet(1, False)
+        pet.stay = True
+        run(pet, 1800)
+        self.assertEqual((pet.x, pet.y), (700, 2512))
+
+
 class Tripping(unittest.TestCase):
     def test_trips_over_now_and_then_and_gets_up_again(self):
         pet = make_pet()
@@ -242,6 +280,15 @@ class Drawing(unittest.TestCase):
             for piece in plan:
                 for x, y, w, h, color in piece:         # it must fit its window
                     self.assertTrue(-12 <= x and x + w <= 12 and -24 <= y and y + h <= 0)
+
+
+class Colors(unittest.TestCase):
+    def test_every_first_piece_shows_up_on_dark_and_light(self):
+        for name, plan in PLANS.items():
+            for *_, color in plan[0]:
+                light = sum((color >> shift & 255) * part for shift, part in
+                            ((16, 0.299), (8, 0.587), (0, 0.114)))
+                self.assertTrue(100 < light < 200, (name, light))
 
 
 if __name__ == "__main__":
