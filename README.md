@@ -102,8 +102,9 @@ new the next day. You can click straight through it, and "Build things" in his m
 *Speeded up. He really takes two or three hours.*
 </div>
 
-There is also a ball to throw for him, and there are snacks. Both are in his menu. Throwing the
-ball at what he is building is possible, but not kind.
+There is also a ball to throw for him, and there are snacks. Both are in his menu. Work comes
+first, though: while Claude is busy he leaves them alone, and he gets to them when it is done.
+Throwing the ball at what he is building is possible, but not kind.
 
 ## Seasons
 
