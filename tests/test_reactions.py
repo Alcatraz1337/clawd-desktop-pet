@@ -124,6 +124,12 @@ class Finishing(unittest.TestCase):
             self.assertEqual(pet.desk.played, ["done"])
             self.assertTrue(run(pet, 20, lambda: pet.mode != "proud"))
 
+    def test_words_do_not_cover_the_cup(self):
+        pet = make_pet()
+        usual = pet.headroom
+        pet.set("proud", 7)
+        self.assertGreater(pet.headroom, usual + 25)
+
     def test_each_turn_is_measured_on_its_own(self):
         pet = make_pet()
         job(pet, minutes=1, tools=45)

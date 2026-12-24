@@ -920,6 +920,11 @@ class Pet:
         """How far his hat sticks up, before scaling, so that nothing is drawn through it."""
         return 3 * self.px / self.s if any(w in calendar.TALL for w in self.outfit) else 0
 
+    @property
+    def headroom(self):
+        """How far above his head his words must be, before scaling."""
+        return self.tall + (5.5 * self.px / self.s if self.mode == "proud" else 0)
+
     # -- playing
 
     REACH = 40                         # how close a toy must be, before scaling
@@ -1091,8 +1096,7 @@ class Pet:
                     or fishing and self.pier(r) is None:
                 continue
             x = min(max(self.x + self.rng.uniform(-150, 150) * self.s, lo), hi)
-            if abs(x - self.x) < 650 * self.s and self.y - r[1] < 1000 * self.s \
-                    and self.clear_at(i, x, r[1]):
+            if abs(x - self.x) < 650 * self.s and self.clear_at(i, x, r[1]):
                 spots.append((x, r[1]))
         return spots
 
@@ -1430,10 +1434,10 @@ class Pet:
             self.x, self.y = nx, ny
 
     def fly(self, dt):
-        self.vy += self.gravity * dt
         old = self.y
         self.x += self.vx * dt
-        self.y += self.vy * dt
+        self.y += (self.vy + self.gravity * dt / 2) * dt       # exact at any frame rate
+        self.vy += self.gravity * dt
         left, right = self.area[0] + 44 * self.s, self.area[2] - 44 * self.s
         if not left <= self.x <= right:
             self.x = min(max(self.x, left), right)
@@ -2034,7 +2038,7 @@ class Pet:
 
     def draw_bubble(self, c):
         w, h = c.measure(self.words, 13, 215)
-        bw, bh, bottom = w + 18, h + 12, -76 - self.tall
+        bw, bh, bottom = w + 18, h + 12, -76 - self.headroom
         # Slide sideways to stay on the screen.
         reach = VIEW_W / 2 - 4
         lo = max(-reach, (self.area[0] - self.x) / self.s + 4)
