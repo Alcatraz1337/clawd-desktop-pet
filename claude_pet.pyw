@@ -847,6 +847,7 @@ class Pet:
         if not self.plan():
             return self.set("idle", 1)
         m.pieces = min(m.pieces + 1, len(self.plan()))
+        m.screen = m.screen or [self.site_x(), self.area[3] - 10]
         self.next_piece = self.rng.uniform(420, 900)
         self.boredom = max(0.0, self.boredom - 0.4)
         self.survey()

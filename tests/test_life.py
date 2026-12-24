@@ -130,6 +130,7 @@ class TwoScreens(unittest.TestCase):
                 f.write('{"project": "rocket", "pieces": 2, "where": 0.1088}')
             pet = self.pet(Memory(path, Clock()), 2900)
             self.assertTrue(run(pet, 300, lambda: pet.memory.pieces == 3))
+            self.assertGreater(pet.memory.screen[0], 1920)       # and now it is
 
     def test_nothing_of_his_is_shown_over_a_full_screen_app_on_another_screen(self):
         memory = Memory(None, Clock())
