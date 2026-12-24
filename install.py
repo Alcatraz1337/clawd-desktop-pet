@@ -2,6 +2,7 @@
 
     install.py            build, install or update, start him, and start him at every login
     install.py remove     close him and take everything out again
+    install.py package    only build, and zip him up for a release
 
 Python is only needed to run this script; the installed Clawd.exe carries its own.
 """
@@ -10,26 +11,28 @@ import shutil
 import struct
 import subprocess
 import sys
-import time
-import winreg
 import zlib
 
-import clawd_notify
+import clawd_setup
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(HERE, "build")
 BUILT = os.path.join(HERE, "dist", "Clawd")
-APP = os.path.join(os.environ["LOCALAPPDATA"], "Programs", "Clawd")
-EXE = os.path.join(APP, "Clawd.exe")
-RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
-SHORTCUT = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows",
-                        "Start Menu", "Programs", "Clawd.lnk")
-CLAUDE = os.path.join(os.path.expanduser("~"), ".claude")
-MEMORY = os.path.join(os.environ["LOCALAPPDATA"], "Clawd")      # what he remembers
-# Where the script version of Clawd used to live.
-OLD = [os.path.join(CLAUDE, "clawd", "claude_pet.pyw"),
-       os.path.join(CLAUDE, "clawd", "claude_pet_error.log"),
-       os.path.join(CLAUDE, "hooks", "clawd_notify.py")]
+PYINSTALLER = "pyinstaller==6.22.3"
+# What Windows shows in the properties of Clawd.exe.
+DETAILS = """VSVersionInfo(
+  ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}),
+  kids=[StringFileInfo([StringTable("040904B0", [
+      StringStruct("CompanyName", "Alcatraz1337"),
+      StringStruct("FileDescription", "Clawd"),
+      StringStruct("FileVersion", "{version}"),
+      StringStruct("InternalName", "Clawd"),
+      StringStruct("LegalCopyright", "Copyright (c) 2026 Alcatraz1337. MIT License."),
+      StringStruct("OriginalFilename", "Clawd.exe"),
+      StringStruct("ProductName", "clawd-desktop-pet"),
+      StringStruct("ProductVersion", "{version}")])]),
+    VarFileInfo([VarStruct("Translation", [1033, 1200])])])
+"""
 
 
 def write_icon(path):
@@ -69,109 +72,53 @@ def build():
     if not os.path.exists(python):
         subprocess.run([sys.executable, "-m", "venv", os.path.join(BUILD, "venv")], check=True)
     subprocess.run([python, "-m", "pip", "install", "-q", "--disable-pip-version-check",
-                    "pyinstaller"], check=True)
+                    PYINSTALLER], check=True)
     icon = os.path.join(BUILD, "clawd.ico")
     write_icon(icon)
+    details = os.path.join(BUILD, "details.txt")
+    numbers = tuple(int(n) for n in clawd_setup.VERSION.split(".")) + (0,)
+    with open(details, "w", encoding="utf-8") as f:
+        f.write(DETAILS.format(numbers=numbers, version=clawd_setup.VERSION))
     # A folder rather than one self-extracting file: that would unpack itself again
     # for every single hook event.
     subprocess.run([python, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
-                    "--onedir", "--name", "Clawd", "--icon", icon, "--log-level", "WARN",
+                    "--onedir", "--name", "Clawd", "--icon", icon,
+                    "--version-file", details, "--log-level", "WARN",
                     "--distpath", os.path.dirname(BUILT), "--workpath", BUILD,
                     "--specpath", BUILD, "--paths", HERE,
                     os.path.join(HERE, "clawd_app.py")], check=True)
+    shutil.copy2(os.path.join(HERE, "LICENSE"), os.path.join(BUILT, "LICENSE.txt"))
+    python_license = os.path.join(sys.base_prefix, "LICENSE.txt")
+    if os.path.exists(python_license):      # not every Python comes with it
+        shutil.copy2(python_license, os.path.join(BUILT, "PYTHON-LICENSE.txt"))
 
 
-def close_pet():
-    import ctypes as C
-    from ctypes import wintypes as W
-    user32 = C.WinDLL("user32")
-    user32.FindWindowW.restype = W.HWND
-    user32.FindWindowW.argtypes = [W.LPCWSTR, W.LPCWSTR]
-    user32.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
-    pet = user32.FindWindowW("ClaudeDesktopPet", None)
-    if pet:
-        user32.PostMessageW(pet, 0x10, 0, 0)
-        time.sleep(1.5)
-
-
-def delete_app():
-    for attempt in range(20):       # a hook may be using it for a moment
-        if not os.path.exists(APP):
-            return
-        shutil.rmtree(APP, ignore_errors=True)
-        time.sleep(0.25)
-    if os.path.exists(APP):
-        raise SystemExit("Could not replace " + APP + ". Is something using it?")
-
-
-def delete_old():
-    for path in OLD:
-        if os.path.exists(path):
-            os.remove(path)
-    for folder in {os.path.dirname(p) for p in OLD}:
-        if os.path.isdir(folder) and not os.listdir(folder):
-            os.rmdir(folder)
-
-
-def start_at_login(on):
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
-        if on:
-            winreg.SetValueEx(key, "Clawd", 0, winreg.REG_SZ, '"' + EXE + '"')
-        else:
-            try:
-                winreg.DeleteValue(key, "Clawd")
-            except FileNotFoundError:
-                pass
-
-
-def make_shortcut():
-    script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:CLAWD_LNK);"
-              "$s.TargetPath = $env:CLAWD_EXE; $s.Arguments = '';"
-              "$s.Description = 'Clawd, the Claude Code desktop pet'; $s.Save()")
-    env = dict(os.environ, CLAWD_LNK=SHORTCUT, CLAWD_EXE=EXE)
-    done = subprocess.run(["powershell", "-NoProfile", "-Command", script], env=env)
-    if done.returncode or not os.path.exists(SHORTCUT):
-        print("Could not add him to the Start menu. You can still start him from:\n ", EXE)
-
-
-def install():
+def package():
     build()
-    os.makedirs(CLAUDE, exist_ok=True)
-    close_pet()
-    delete_app()
-    shutil.copytree(BUILT, APP)
-    clawd_notify.configure(EXE)
-    delete_old()
-    make_shortcut()
-    start_at_login(True)
-    subprocess.Popen([EXE], cwd=APP)
-    print("Clawd is installed, and will be here whenever you log in.")
-
-
-def remove():
-    close_pet()
-    clawd_notify.configure(None)
-    start_at_login(False)
-    delete_app()
-    delete_old()
-    for name in ("memory.json", "memory.json.tmp"):
-        if os.path.exists(os.path.join(MEMORY, name)):
-            os.remove(os.path.join(MEMORY, name))
-    if os.path.isdir(MEMORY) and not os.listdir(MEMORY):
-        os.rmdir(MEMORY)
-    if os.path.exists(SHORTCUT):
-        os.remove(SHORTCUT)
-    print("Clawd has been removed. Bye for now!")
+    if not os.path.exists(os.path.join(BUILT, "PYTHON-LICENSE.txt")):
+        raise SystemExit("A release needs Python's license. Build it with Python from python.org.")
+    name = os.path.join(os.path.dirname(BUILT), "Clawd-" + clawd_setup.VERSION + "-windows")
+    print("Built", shutil.make_archive(name, "zip", os.path.dirname(BUILT), "Clawd"))
 
 
 if __name__ == "__main__":
+    failed = False
     try:
         if sys.platform != "win32" or sys.version_info < (3, 8):
             raise SystemExit("Clawd needs Windows and Python 3.8 or newer.")
-        remove() if "remove" in sys.argv else install()
+        if "remove" in sys.argv:
+            clawd_setup.remove()
+        elif "package" in sys.argv:
+            package()
+        else:
+            build()
+            clawd_setup.install(BUILT)
     except SystemExit as stop:
         print(stop)
+        failed = True
     except Exception as problem:
         print("Something went wrong:", problem)
+        failed = True
     if "--quiet" not in sys.argv and sys.stdin and sys.stdin.isatty():
         input("\nPress Enter to close.")
+    sys.exit(failed)
