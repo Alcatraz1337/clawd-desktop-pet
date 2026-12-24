@@ -1511,7 +1511,10 @@ class Pet:
             return
         if self.mode == "trip" and self.timer > 0 and work not in ("waiting", "agents"):
             return self.tumble(dt)
-        if work not in ("waiting", "agents") and self.play(dt):
+        if work:                          # work first: toys and snacks wait until it is done
+            if self.errand in TOY_ERRANDS or self.mode == "eat":
+                self.set("idle", 0.5)
+        elif not (self.mode == "proud" and self.timer > 0) and self.play(dt):
             return
         if work in ("tool", "busy") and self.keep_building(dt):
             return

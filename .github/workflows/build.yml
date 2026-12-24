@@ -1,0 +1,53 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          $version = python -c "import clawd_setup; print(clawd_setup.VERSION)"
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME, but version $version" }
+
+      - name: Test
+        run: python -m unittest discover tests
+
+      - name: Build
+        run: python install.py package
+
+      - name: Install and remove the finished Clawd
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Clawd"
+          $settings = "$env:USERPROFILE\.claude\settings.json"
+          $setup = Start-Process dist\Clawd\Clawd.exe install -PassThru
+          if (-not $setup.WaitForExit(60000) -or $setup.ExitCode) { throw "Installing failed" }
+          Start-Sleep 5
+          if (-not (Get-Process Clawd -ErrorAction Ignore)) { throw "He did not start" }
+          if (-not (Select-String -Quiet Clawd.exe $settings)) { throw "No hooks" }
+          $setup = Start-Process "$app\Clawd.exe" remove -PassThru
+          if (-not $setup.WaitForExit(60000) -or $setup.ExitCode) { throw "Removing failed" }
+          for ($i = 0; (Test-Path $app) -and $i -lt 30; $i++) { Start-Sleep 1 }
+          if (Test-Path $app) { throw "His folder is still there" }
+          if (Select-String -Quiet Clawd.exe $settings) { throw "Hooks left behind" }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/Clawd-*.zip
+          archive: false
+          if-no-files-found: error

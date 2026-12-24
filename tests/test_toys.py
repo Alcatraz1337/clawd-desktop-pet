@@ -108,16 +108,6 @@ class Ball(unittest.TestCase):
         run(pet, 20)
         self.assertEqual(pet.x, x)
 
-    def test_plays_while_claude_works_but_drops_everything_when_needed(self):
-        pet = with_ball()
-        pet.hear({"event": "PreToolUse", "session": "a"})
-        fling(pet)
-        self.assertTrue(run(pet, 30, lambda: pet.ball.holder == "clawd"))
-        pet.hear({"event": "Notification", "session": "a"})
-        run(pet, 0.2)
-        self.assertEqual(pet.mode, "alert")
-        self.assertIsNone(pet.ball.holder)
-
     def test_picking_him_up_makes_him_drop_it(self):
         pet = with_ball()
         fling(pet)
@@ -194,6 +184,88 @@ class Snack(unittest.TestCase):
         throw(pet)
         self.assertIsNotNone(pet.snack)
         self.assertTrue(run(pet, 30, lambda: pet.snack is None))
+
+
+class WorkFirst(unittest.TestCase):
+    def hear(self, pet, event, **more):
+        pet.hear(dict({"event": event, "session": "a"}, **more))
+
+    def test_leaves_a_thrown_ball_until_claude_is_done(self):
+        pet = with_ball()
+        self.hear(pet, "UserPromptSubmit")
+        self.hear(pet, "PreToolUse", tool="Edit")
+        run(pet, 2)
+        x = pet.x
+        fling(pet)
+        self.assertFalse(run(pet, 30, lambda: pet.errand or pet.ball.holder))
+        self.assertEqual((pet.x, pet.mode in claude_pet.WORKING), (x, True))
+        self.hear(pet, "Stop")
+        self.assertTrue(run(pet, 30, lambda: pet.ball.holder == "clawd"))
+
+    def test_leaves_a_snack_until_claude_is_done(self):
+        pet = make_pet()
+        self.hear(pet, "UserPromptSubmit")
+        run(pet, 2)
+        pet.toss_in("snack")
+        self.assertFalse(run(pet, 30, lambda: pet.mode == "eat" or pet.errand))
+        self.assertEqual(pet.snack.bites, 0)
+        self.hear(pet, "Stop")
+        self.assertTrue(run(pet, 30, lambda: pet.snack is None))
+
+    def test_breaks_off_a_game_when_work_begins_and_picks_it_up_after(self):
+        for happy in (0, 5):
+            pet = with_ball()
+            fling(pet)
+            self.assertTrue(run(pet, 30, lambda: pet.ball.holder == "clawd"))
+            pet.happy = happy
+            self.hear(pet, "PreToolUse", tool="Edit")
+            run(pet, 0.2)
+            self.assertIsNone(pet.ball.holder)
+            self.assertIsNone(pet.errand)
+            self.hear(pet, "Stop")
+            self.assertTrue(run(pet, 30, lambda: pet.ball.holder == "clawd"))
+
+    def test_breaks_off_a_meal_when_work_begins(self):
+        pet = make_pet()
+        pet.toss_in("snack")
+        self.assertTrue(run(pet, 20, lambda: pet.mode == "eat"))
+        self.hear(pet, "PreToolUse", tool="Edit")
+        run(pet, 5)
+        self.assertIsNotNone(pet.snack)
+        self.assertIn(pet.mode, claude_pet.WORKING)
+
+    def test_taking_the_ball_away_as_work_begins_is_fine(self):
+        pet = with_ball()
+        fling(pet)
+        run(pet, 0.5)
+        pet.happy, pet.ball = 5, None
+        self.hear(pet, "PreToolUse", tool="Edit")
+        run(pet, 8)
+        self.assertIn(pet.mode, claude_pet.WORKING)
+
+    def test_enjoys_his_cup_before_he_plays(self):
+        pet = with_ball()
+        self.hear(pet, "UserPromptSubmit")
+        for _ in range(40):
+            self.hear(pet, "PreToolUse", tool="Edit")
+        run(pet, 2)
+        fling(pet)
+        run(pet, 5)
+        self.hear(pet, "Stop")
+        run(pet, 5)
+        self.assertEqual(pet.mode, "proud")
+        self.assertTrue(run(pet, 30, lambda: pet.ball.holder == "clawd"))
+
+    def test_can_still_be_picked_up_at_work(self):
+        pet = with_ball()
+        self.hear(pet, "PreToolUse", tool="Edit")
+        run(pet, 2)
+        pet.press(pet.x, pet.y - 20)
+        pet.desk.at = (pet.x + 200, pet.y - 300)
+        run(pet, 0.5)
+        self.assertEqual(pet.mode, "drag")
+        pet.release()
+        self.assertTrue(run(pet, 10, lambda: pet.mode in claude_pet.WORKING))
 
 
 class Bed(unittest.TestCase):

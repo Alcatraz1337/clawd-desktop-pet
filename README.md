@@ -19,9 +19,21 @@ whether it is busy, finished or waiting for you. The rest of the time he has a l
 
 ## Install
 
-You need Windows 10 or 11, [Claude Code](https://code.claude.com/docs), and
-[Python](https://www.python.org/downloads/) 3.8 or newer. Python and an internet connection are
-only used to build him; the finished `Clawd.exe` needs neither.
+You need Windows 10 or 11 and [Claude Code](https://code.claude.com/docs).
+
+1. Download `Clawd-…-windows.zip` from the
+   [latest release](https://github.com/Alcatraz1337/clawd-desktop-pet/releases/latest).
+2. Right-click it, choose **Extract All**, and open `Clawd.exe` in the extracted folder.
+3. He tells you what he will change and asks before installing. You can delete the download after.
+
+Releases are [not signed yet](#code-signing-policy), so Windows SmartScreen may warn you about an
+unknown publisher. If you would rather not run an unsigned download, build him yourself:
+
+<details>
+<summary><b>Build him yourself</b></summary>
+
+This also needs [Python](https://www.python.org/downloads/) 3.8 or newer. Python and an internet
+connection are only used to build him; the finished `Clawd.exe` needs neither.
 
 ```
 git clone https://github.com/Alcatraz1337/clawd-desktop-pet.git
@@ -32,6 +44,8 @@ python install.py
 That builds `Clawd.exe`, installs it for your user and starts him. From then on he is there
 whenever you log in. No git? Use **Code → Download ZIP** above, extract it, and run
 `python install.py` in that folder.
+
+</details>
 
 Right-click him for his menu: toys, clothes, sounds, talking, staying put, and closing him. You
 can start him again from the Start menu.
@@ -44,6 +58,7 @@ can start him again from the Start menu.
 | `%LOCALAPPDATA%\Programs\Clawd` | Clawd himself |
 | `%LOCALAPPDATA%\Clawd` | His memory. Updating keeps it, removing deletes it |
 | `%USERPROFILE%\.claude\settings.json` | Hooks that tell him what Claude Code is doing. Your other settings are kept, and the original is saved beside it as `settings.json.before-clawd` |
+| Settings → Apps → Installed apps | An entry called Clawd, to remove him with |
 | Start menu and login apps | An entry called Clawd. To stop him starting at login: Task Manager → Startup apps → Clawd → Disable |
 
 </details>
@@ -102,8 +117,9 @@ new the next day. You can click straight through it, and "Build things" in his m
 *Speeded up. He really takes two or three hours.*
 </div>
 
-There is also a ball to throw for him, and there are snacks. Both are in his menu. Throwing the
-ball at what he is building is possible, but not kind.
+There is also a ball to throw for him, and there are snacks. Both are in his menu. Work comes
+first, though: while Claude is busy he leaves them alone, and he gets to them when it is done.
+Throwing the ball at what he is building is possible, but not kind.
 
 ## Seasons
 
@@ -126,16 +142,33 @@ dress up.
 
 ## Update or remove
 
+To update him, download the new release and open its `Clawd.exe`. He keeps his memory. To take
+him out completely, hooks and memory included: Settings → Apps → Installed apps → Clawd →
+Uninstall.
+
+If you built him yourself:
+
 ```
 git pull
 python install.py
 ```
 
-updates him, and he keeps his memory. To take him out completely, hooks and memory included:
+updates him, and this removes him:
 
 ```
 python install.py remove
 ```
+
+## Code signing policy
+
+Releases are not signed yet. We have applied to the
+[SignPath Foundation](https://signpath.org), which gives open source projects free code signing.
+This section will say so once releases are signed.
+
+- **Committer, reviewer and approver:** [Alcatraz1337](https://github.com/Alcatraz1337)
+- **Builds:** made from this repository by [GitHub Actions](.github/workflows/build.yml)
+- **Privacy:** this program will not transfer any information to other networked systems. See
+  [Privacy](#privacy).
 
 ## Tinkering
 
@@ -147,7 +180,8 @@ He is plain Python with nothing but the standard library, drawn with GDI+.
 | `clawd_memory.py` · `clawd_calendar.py` | What he remembers · clothes, special days and routines |
 | `clawd_toys.py` · `clawd_projects.py` | The ball and the snacks · the things he builds |
 | `clawd_notify.py` · `clawd_app.py` | The Claude Code hook · what `Clawd.exe` starts |
-| `install.py` | Builds, installs and removes him |
+| `clawd_setup.py` | Installs and removes him |
+| `install.py` | Builds him, and `python install.py package` makes the release zip |
 | `docs/make_pictures.py` | Draws the pictures on this page |
 
 ```
