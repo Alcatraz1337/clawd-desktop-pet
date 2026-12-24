@@ -1,4 +1,5 @@
-"""What Clawd remembers between runs: only dates, counts, feelings and favourite spots.
+"""What Clawd remembers between runs: only dates, counts, feelings, favourite spots
+and whether he may dress up.
 
 No folder names, session names or anything else about your work ever goes in here.
 """
@@ -41,6 +42,8 @@ class Memory:
         self.finished = get("finished", 0, 10**9)          # on last_day
         self.finished_before = get("finished_before", 0, 10**9)   # the day before that
         self.bond = get("bond", 0.3)
+        self.dress = raw.get("dress") is not False         # may he wear things?
+        self.celebrated = day(raw.get("celebrated"))       # the last special day he marked
         self.energy, self.sore = get("energy", 1.0), get("sore", 0.0)
         spots = raw.get("spots")
         if not isinstance(spots, list) or len(spots) != SPOTS:
@@ -65,9 +68,10 @@ class Memory:
             return
         raw = {name: getattr(self, name) for name in (
             "days", "pats", "throws", "finished", "finished_before", "bond", "energy",
-            "sore", "spots")}
+            "sore", "spots", "dress")}
         raw["met"] = self.met and self.met.isoformat()
         raw["last_day"] = self.last_day and self.last_day.isoformat()
+        raw["celebrated"] = self.celebrated and self.celebrated.isoformat()
         raw["seen"] = self.clock().timestamp()
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -94,6 +98,12 @@ class Memory:
             self.met = today
             return "first"
         return "missed" if gap >= 3 else "new day"
+
+    def celebrate(self):
+        """True the first time it is asked on any day."""
+        today = self.clock().date()
+        fresh, self.celebrated = self.celebrated != today, today
+        return fresh
 
     def yesterday(self):
         return self.finished_before
