@@ -76,4 +76,9 @@ jobs:
           zip="Clawd-${GITHUB_REF_NAME#v}-windows.zip"
           gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT/zip" > "$zip"
           echo "${DIGEST#sha256:}  $zip" | sha256sum --check
-          gh release create "$GITHUB_REF_NAME" "$zip" --verify-tag --title "Clawd ${GITHUB_REF_NAME#v}" --generate-notes
+          # Tagging on GitHub's releases page publishes a release first, without the zip.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null; then
+            gh release upload "$GITHUB_REF_NAME" "$zip"
+          else
+            gh release create "$GITHUB_REF_NAME" "$zip" --verify-tag --title "Clawd ${GITHUB_REF_NAME#v}" --generate-notes
+          fi
