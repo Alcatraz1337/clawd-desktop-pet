@@ -13,6 +13,9 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 20
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -47,7 +50,30 @@ jobs:
           if (Select-String -Quiet Clawd.exe $settings) { throw "Hooks left behind" }
 
       - uses: actions/upload-artifact@v7
+        id: upload
         with:
           path: dist/Clawd-*.zip
           archive: false
           if-no-files-found: error
+
+  # Only for tags, and apart from the build so that nothing else gets to write to the repository.
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ARTIFACT: ${{ needs.build.outputs.artifact }}
+      DIGEST: ${{ needs.build.outputs.digest }}
+    steps:
+      - name: Publish the zip that was just built and tested
+        run: |
+          zip="Clawd-${GITHUB_REF_NAME#v}-windows.zip"
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT/zip" > "$zip"
+          echo "${DIGEST#sha256:}  $zip" | sha256sum --check
+          gh release create "$GITHUB_REF_NAME" "$zip" --verify-tag --title "Clawd ${GITHUB_REF_NAME#v}" --generate-notes
