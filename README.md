@@ -161,7 +161,7 @@ python install.py remove
 
 ## Code signing policy
 
-Releases are not signed yet. We have applied to the
+Releases are not signed yet. Once more people know Clawd, we plan to apply again to the
 [SignPath Foundation](https://signpath.org), which gives open source projects free code signing.
 This section will say so once releases are signed.
 
